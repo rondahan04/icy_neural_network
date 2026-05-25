@@ -112,12 +112,12 @@ def render_game(sims, done_flags, scores, gen, total_gen):
     # Viewport tracks the leading agent (highest world height)
     ref_idx = max(
         range(len(sims)),
-        key=lambda i: sims[i].total_scrolled + (LH - sims[i].py),
+        key=lambda i: sims[i].totalScrolled + (LH - sims[i].y),
     )
-    ref_scroll = sims[ref_idx].total_scrolled
+    ref_scroll = sims[ref_idx].totalScrolled
 
     # Ground
-    ground_y = int(sims[ref_idx].ground_y)
+    ground_y = int(sims[ref_idx].groundY)
     if ground_y < LH:
         draw.rectangle([WALL_WIDTH, ground_y, LW - WALL_WIDTH, LH], fill=_GND)
 
@@ -130,8 +130,8 @@ def render_game(sims, done_flags, scores, gen, total_gen):
     max_score = max(scores) if max(scores) > 0 else 1.0
     for i, sim in enumerate(sims):
         # Position relative to reference viewport
-        disp_y = int(sim.py + sim.total_scrolled - ref_scroll)
-        disp_x = int(sim.px)
+        disp_y = int(sim.y + sim.totalScrolled - ref_scroll)
+        disp_x = int(sim.x)
 
         if disp_y > LH + 10 or disp_y + PLAYER_H < -10:
             continue  # fully off-screen
@@ -151,7 +151,7 @@ def render_game(sims, done_flags, scores, gen, total_gen):
 
     # HUD overlay
     alive       = sum(1 for d in done_flags if not d)
-    best_scroll = max(s.total_scrolled for s in sims)
+    best_scroll = max(s.totalScrolled for s in sims)
     draw.rectangle([0, 0, LW, 18], fill=(0, 0, 0))
     draw.text(
         (4, 2),
@@ -224,7 +224,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
         ):
             last_sims = sims
             last_done = done_flags
-            scores    = [float(s.total_scrolled * 10 + s.highest_floor * 50) for s in sims]
+            scores    = [float(s.totalScrolled * 10 + s.highestFloor * 50) for s in sims]
 
             if not is_final:
                 alive    = sum(1 for d in done_flags if not d)
@@ -237,7 +237,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
 
         # ── Generation complete: record fitness, evolve, update chart ──────
         for i, sim in enumerate(last_sims):
-            ga.fitness[i] = float(sim.total_scrolled * 10 + sim.highest_floor * 50)
+            ga.fitness[i] = float(sim.totalScrolled * 10 + sim.highestFloor * 50)
 
         best_idx = int(np.argmax(ga.fitness))
         best     = float(ga.fitness[best_idx])

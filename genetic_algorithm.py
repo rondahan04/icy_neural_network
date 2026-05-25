@@ -62,7 +62,7 @@ class GeneticAlgorithm:
         #   highest_floor  × 50 → bonus per floor (dense early signal, floors 1-7 reachable from ground)
         # Multipliers chosen so a floor-7 random agent (~350) beats a scroll-only agent
         # only when scrolling starts becoming consistent.
-        return float(sim.total_scrolled * 10 + sim.highest_floor * 50)
+        return float(sim.totalScrolled * 10 + sim.highestFloor * 50)
 
     def evaluate_all(self, progress_callback=None):
         """Evaluate every agent in the population; optionally call progress_callback(i, fitness)."""

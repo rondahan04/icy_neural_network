@@ -2,7 +2,7 @@
 icy_tower.py — Python port of game.js.
 
 One file, two modes:
-  • render=True  → pygame window, playable by human or AI
+  • render=True  → pygame window with full sprites, playable by human or AI
   • render=False → headless, used by training pipeline (no pygame overhead)
 
 Standalone (human):  python icy_tower.py
@@ -10,8 +10,10 @@ AI watch mode:       python icy_tower.py --ai
 Training:            from icy_tower import IcyTower; g = IcyTower()
 
 Physics and constants are line-for-line copies of game.js — zero sim gap.
+Sprites, platform sheet, and HUD match the JS game exactly.
 """
 
+import os
 import sys
 import random
 import numpy as np
@@ -26,61 +28,157 @@ GROUND_TOP   = LH - 22               # 578
 gravity      = 0.5
 friction     = 0.8
 baseJump     = -10
-PLAYER_SPEED = 5      # player.speed
+PLAYER_SPEED = 5
 
-PLAYER_W   = 22       # player.width
-PLAYER_H   = 30       # player.height
-PLATFORM_H = 14       # platform.height
+PLAYER_W   = 22
+PLAYER_H   = 30
+PLATFORM_H = 14
 
 STANDARD_WIDTH = round(LW * 0.27)   # 108
 NARROW_WIDTH   = round(LW * 0.12)   #  48
 VERTICAL_GAP   = 90
 
 NUM_PLATFORMS = 10
-NUM_NEARBY    = 3     # platforms fed to NN state vector
-MAX_FRAMES    = 600   # 10 s at 60 fps
+NUM_NEARBY    = 3
+MAX_FRAMES    = 600
 
-# ── Colours (pygame RGB) ──────────────────────────────────────────────────────
-_C_BG       = (26,  26,  46)
-_C_WALL     = (74,  74, 106)
-_C_GROUND   = (42,  90,  42)
-_C_PLATFORM = (90, 175, 255)
-_C_PLAYER   = (255, 200,  50)
-_C_WHITE    = (255, 255, 255)
-_C_GREY     = (160, 160, 160)
+_ASSET_DIR = os.path.join(os.path.dirname(__file__), 'assets', 'photos')
+
+# ── Sprite data — mirrors game.js constants exactly ───────────────────────────
+
+# PLATFORM_SPRITES: [source_y, source_h, render_h] per tier (floor//10, capped at 9)
+PLATFORM_SPRITES = [
+    (0,   18, 12),   # tier 0: floors  1-10
+    (0,   38, 20),   # tier 1: floors 11-20
+    (112, 10, 10),   # tier 2: floors 21-30
+    (48,   7,  7),   # tier 3: floors 31-40
+    (64,  12, 12),   # tier 4: floors 41-50
+    (80,  11, 11),   # tier 5: floors 51-60
+    (96,  11, 11),   # tier 6: floors 61-70
+    (128, 13, 13),   # tier 7: floors 71-80
+    (144,  7,  7),   # tier 8: floors 81-90
+    (160,  9,  9),   # tier 9: floors 91+
+]
+
+# HAROLD_FRAMES: (source_y, source_h) per frame index (sheet width = 28px)
+HAROLD_FRAMES = [
+    (5,   31),  # 0  idle
+    (41,  30),  # 1  walk-a
+    (77,  31),  # 2  walk-b
+    (113, 30),  # 3  walk-c
+    (147, 31),  # 4  jump-up
+    (185, 31),  # 5  walk-d
+    (221, 30),  # 6
+    (257, 31),  # 7
+    (293, 30),  # 8  fall
+    (327, 31),  # 9
+    (361, 35),  # 10
+    (402, 30),  # 11
+    (437, 31),  # 12
+    (474, 30),  # 13
+    (509, 31),  # 14
+    (545, 31),  # 15 run-a
+    (581, 31),  # 16 run-b
+    (617, 31),  # 17 run-c
+    (653, 31),  # 18 run-d
+    (689, 31),  # 19 wall-touch
+]
+
+
+def _get_platform_type(floor_number: int) -> int:
+    return min(floor_number // 10, len(PLATFORM_SPRITES) - 1)
 
 
 class IcyTower:
     """
     Icy Tower game — physics port of game.js.
 
-    API (same as old IcyTowerSim):
+    API:
         state = game.reset()
         state, reward, done = game.step(left, right, jump)
-
-    For training use render=False (default).
-    For watching use render=True.
+        game.draw()   # no-op when render=False
     """
 
     def __init__(self, render: bool = False, fps: int = 60):
         self._render = render
         self._fps    = fps
+        self._pg     = None
         self._screen = None
         self._clock  = None
-        self._font_sm = None
-        self._font_lg = None
+        # sprites loaded lazily
+        self._img_bg        = None
+        self._img_platforms = None
+        self._img_harold    = None
+        self._font_num      = None
+        self._font_label    = None
+        self._plat_cache: dict = {}   # (width, tier) → scaled surface
+        self._harold_cache: dict = {}  # (frame_idx, facing) → scaled surface
 
         if render:
             import pygame as _pg
             self._pg = _pg
             _pg.init()
-            self._screen   = _pg.display.set_mode((LW, LH))
+            self._screen = _pg.display.set_mode((LW, LH))
             _pg.display.set_caption('Icy Tower — Python')
-            self._clock    = _pg.time.Clock()
-            self._font_sm  = _pg.font.SysFont(None, 22)
-            self._font_lg  = _pg.font.SysFont(None, 36)
-        else:
-            self._pg = None
+            self._clock  = _pg.time.Clock()
+            self._load_assets()
+
+    # ── Asset loading ─────────────────────────────────────────────────────────
+
+    def _load_assets(self):
+        pg = self._pg
+
+        def _load(name):
+            path = os.path.join(_ASSET_DIR, name)
+            try:
+                return pg.image.load(path).convert_alpha()
+            except Exception:
+                return None
+
+        self._img_bg        = _load('bg_play_brick.png')
+        self._img_platforms = _load('platforms.png')
+        self._img_harold    = _load('harold.png')
+
+        # Fonts — Bangers-style: try Impact, fall back to bold default
+        for name in ('impact', 'arial', None):
+            try:
+                self._font_num   = pg.font.SysFont(name, 36, bold=True)
+                self._font_label = pg.font.SysFont(name, 16, bold=True)
+                break
+            except Exception:
+                pass
+
+    # ── Sprite helpers ────────────────────────────────────────────────────────
+
+    def _get_platform_surf(self, width: int, floor_number: int):
+        tier = _get_platform_type(floor_number)
+        key  = (width, tier)
+        if key not in self._plat_cache:
+            sy, sh, rh = PLATFORM_SPRITES[tier]
+            if self._img_platforms:
+                src  = self._img_platforms.subsurface((0, sy, 48, sh))
+                surf = self._pg.transform.scale(src, (width, rh))
+            else:
+                surf = self._pg.Surface((width, rh))
+                surf.fill((90, 175, 255))
+            self._plat_cache[key] = surf
+        return self._plat_cache[key]
+
+    def _get_harold_surf(self, frame_idx: int, facing: int):
+        key = (frame_idx, facing)
+        if key not in self._harold_cache:
+            sy, sh = HAROLD_FRAMES[frame_idx]
+            if self._img_harold:
+                src  = self._img_harold.subsurface((0, sy, 28, sh))
+                surf = self._pg.transform.scale(src, (PLAYER_W, PLAYER_H))
+            else:
+                surf = self._pg.Surface((PLAYER_W, PLAYER_H), self._pg.SRCALPHA)
+                surf.fill((255, 200, 50))
+            # JS: sprites face LEFT — flip horizontally when facing RIGHT (facing=1)
+            if facing == 1:
+                surf = self._pg.transform.flip(surf, True, False)
+            self._harold_cache[key] = surf
+        return self._harold_cache[key]
 
     # ── Initialisation ────────────────────────────────────────────────────────
 
@@ -88,7 +186,6 @@ class IcyTower:
         if seed is not None:
             random.seed(seed)
 
-        # Player  (mirrors player object literal in game.js)
         self.x        = float(LW / 2 - PLAYER_W / 2)
         self.y        = float(GROUND_TOP - PLAYER_H)
         self.velX     = 0.0
@@ -99,16 +196,19 @@ class IcyTower:
         self.touchingRightWall = False
         self.wallJumpUsed      = False
 
-        # World
+        # Animation state (render-only, no physics effect)
+        self.facing    = -1   # -1=left, 1=right  (JS default is 1 but sprites face left)
+        self.animFrame = 0
+        self.stepTimer = 0
+
         self.groundY       = float(GROUND_TOP)
         self.totalScrolled = 0.0
         self.frame         = 0
         self.done          = False
-        self.floorCounter  = 10      # let floorCounter = 10 in game.js
+        self.floorCounter  = 10
         self.highestFloor  = 0
         self.score         = 0
 
-        # Platforms  (mirrors game.js for-loop, i = 0..9)
         pw = float(STANDARD_WIDTH)
         self.platforms = []
         for i in range(NUM_PLATFORMS):
@@ -127,7 +227,6 @@ class IcyTower:
     # ── Platform recycling — mirrors recyclePlatform() ────────────────────────
 
     def _recycle(self, p: dict):
-        # JS: reduce(..., 0)  → effectively min(0, min_of_others)
         others_min = min((q['y'] for q in self.platforms if q is not p), default=0.0)
         top_y      = min(0.0, others_min)
         p['y']     = top_y - VERTICAL_GAP
@@ -145,35 +244,43 @@ class IcyTower:
     # ── Physics step — mirrors updateGame() ──────────────────────────────────
 
     def step(self, left: bool, right: bool, jump: bool):
-        """
-        Advance one physics frame.
-        Returns (state, totalScrolled, done) — same signature as old sim.
-        """
         if self.done:
             return self._state(), self.totalScrolled, True
 
-        # 1. Save wasOnGround, reset per-frame flags  (JS lines 1811-1814)
         wasOnGround            = self.onGround
         self.onGround          = False
         self.touchingLeftWall  = False
         self.touchingRightWall = False
 
-        # 2. AI / keyboard inputs  (JS lines 1819-1821)
+        # Inputs + facing (mirrors JS lines 1819-1821)
         if right and self.velX < PLAYER_SPEED:
-            self.velX += 1.0
+            self.velX  += 1.0
+            self.facing = 1
         if left and self.velX > -PLAYER_SPEED:
-            self.velX -= 1.0
-        if jump and not self.jumping:        # _doJump() normal branch
+            self.velX  -= 1.0
+            self.facing = -1
+        if jump and not self.jumping:
             self.jumping = True
             self.velY    = baseJump - abs(self.velX)
 
-        # 3. Physics  (JS lines 1852-1855)
+        # Physics
         self.velX *= friction
         self.velY += gravity
         self.x    += self.velX
         self.y    += self.velY
 
-        # 4. Screen scroll  (JS lines 1895-1921)
+        # Walk animation (mirrors JS lines 1882-1892)
+        if not self.jumping and abs(self.velX) > 0.5:
+            self.stepTimer += 1
+            threshold = 3 if abs(self.velX) > 3 else 5
+            if self.stepTimer >= threshold:
+                self.animFrame = (self.animFrame + 1) % 4
+                self.stepTimer = 0
+        else:
+            self.animFrame = 0
+            self.stepTimer = 0
+
+        # Scroll
         if self.y < LH / 4:
             scroll              = abs(self.velY)
             self.y             += scroll
@@ -184,12 +291,12 @@ class IcyTower:
                 if p['y'] > LH + 20:
                     self._recycle(p)
 
-        # 5. Fell off screen → done  (JS line 1925)
+        # Fall
         if self.y > LH + PLAYER_H:
             self.done = True
             return self._state(), self.totalScrolled, True
 
-        # 6. Wall collision  (JS lines 1932-1948)
+        # Walls
         if self.x >= LW - WALL_WIDTH - PLAYER_W:
             self.x                 = float(LW - WALL_WIDTH - PLAYER_W)
             self.touchingRightWall = True
@@ -199,7 +306,7 @@ class IcyTower:
             self.touchingLeftWall = True
             self.velX            *= -0.2
 
-        # 7. Ground collision  (JS lines 1956-1963)
+        # Ground
         if self.groundY <= LH and self.y >= self.groundY - PLAYER_H:
             self.y            = self.groundY - PLAYER_H
             self.jumping      = False
@@ -207,7 +314,7 @@ class IcyTower:
             self.onGround     = True
             self.wallJumpUsed = False
 
-        # 8. Platform collision  (JS lines 1972-1997)
+        # Platforms
         for p in self.platforms:
             if p['falling']:
                 p['fallVelY'] += 0.5
@@ -217,10 +324,10 @@ class IcyTower:
                 continue
 
             player_on_this = (
-                self.x            <  p['x'] + p['width']       and
-                self.x + PLAYER_W >  p['x']                    and
-                self.y + PLAYER_H >  p['y']                    and
-                self.y + PLAYER_H <  p['y'] + p['height'] + 2  and
+                self.x            <  p['x'] + p['width']      and
+                self.x + PLAYER_W >  p['x']                   and
+                self.y + PLAYER_H >  p['y']                   and
+                self.y + PLAYER_H <  p['y'] + p['height'] + 2 and
                 self.velY         >= 0
             )
 
@@ -239,10 +346,9 @@ class IcyTower:
 
         return self._state(), self.totalScrolled, self.done
 
-    # ── State vector — mirrors aiGameState() in game.js ──────────────────────
+    # ── State vector — mirrors aiGameState() ─────────────────────────────────
 
     def _state(self) -> np.ndarray:
-        """14-dim normalised state vector, identical to aiGameState()."""
         px_n = (self.x - WALL_WIDTH) / PLAY_WIDTH
         py_n = self.y / LH
         vx_n = float(np.clip(self.velX / PLAYER_SPEED, -1.0, 1.0))
@@ -265,66 +371,115 @@ class IcyTower:
 
         return np.array([px_n, py_n, vx_n, vy_n, on_g] + feats, dtype=np.float32)
 
-    # ── Rendering ─────────────────────────────────────────────────────────────
+    # ── Rendering — matches game.js visuals ──────────────────────────────────
 
     def draw(self):
-        """Draw one frame. No-op when render=False."""
+        """Draw one frame to the pygame window. No-op when render=False."""
         if not self._render:
             return
-        pg = self._pg
+        pg     = self._pg
+        screen = self._screen
 
-        self._screen.fill(_C_BG)
+        # 1. Tiled brick background (mirrors drawBackground())
+        if self._img_bg:
+            tw = self._img_bg.get_width()
+            th = self._img_bg.get_height()
+            for r in range(0, LH, th):
+                for c in range(0, LW, tw):
+                    screen.blit(self._img_bg, (c, r))
+        else:
+            screen.fill((26, 26, 46))
 
-        # Walls
-        pg.draw.rect(self._screen, _C_WALL, (0, 0, WALL_WIDTH, LH))
-        pg.draw.rect(self._screen, _C_WALL, (LW - WALL_WIDTH, 0, WALL_WIDTH, LH))
-
-        # Ground
+        # 2. Ground (dark green strip below groundY)
         gy = int(self.groundY)
         if gy < LH:
-            pg.draw.rect(self._screen, _C_GROUND,
-                         (WALL_WIDTH, gy, PLAY_WIDTH, LH - gy))
+            pg.draw.rect(screen, (20, 60, 20), (0, gy, LW, LH - gy))
+            pg.draw.rect(screen, (55, 170, 68), (0, gy, LW, 4))   # green cap
 
-        # Platforms
+        # 3. Platforms (mirrors drawPlatform() — sprite sheet lookup)
         for p in self.platforms:
-            py_, px_ = int(p['y']), int(p['x'])
-            pw_, ph_ = int(p['width']), int(p['height'])
-            if -20 < py_ < LH + 20:
-                pg.draw.rect(self._screen, _C_PLATFORM, (px_, py_, pw_, ph_))
-                # Ice shine strip
-                pg.draw.rect(self._screen, (180, 220, 255),
-                             (px_ + 2, py_ + 1, pw_ - 4, 3))
+            py_ = int(p['y'])
+            px_ = int(p['x'])
+            pw_ = int(p['width'])
+            if py_ > LH + 20 or py_ + 40 < -5:
+                continue
+            sy, sh, rh = PLATFORM_SPRITES[_get_platform_type(p['floorNumber'])]
+            surf = self._get_platform_surf(pw_, p['floorNumber'])
+            screen.blit(surf, (px_, py_))
 
-        # Player (simple rectangle; swap with sprite sheet if desired)
-        pg.draw.rect(self._screen, _C_PLAYER,
-                     (int(self.x), int(self.y), PLAYER_W, PLAYER_H))
-        # Face dot
-        face_x = int(self.x) + PLAYER_W - 6
-        pg.draw.circle(self._screen, (80, 40, 0), (face_x, int(self.y) + 8), 3)
+        # 4. Player — Harold sprite (mirrors drawPlayer())
+        frame_idx = self._harold_frame_idx()
+        harold    = self._get_harold_surf(frame_idx, self.facing)
+        # Ground shadow (ellipse)
+        shadow_x = int(self.x + PLAYER_W / 2)
+        shadow_y = int(self.y + PLAYER_H + 1)
+        shadow   = pg.Surface((18, 6), pg.SRCALPHA)
+        pg.draw.ellipse(shadow, (0, 0, 0, 60), (0, 0, 18, 6))
+        screen.blit(shadow, (shadow_x - 9, shadow_y - 3))
+        screen.blit(harold, (int(self.x), int(self.y)))
 
-        # HUD
-        floor_surf  = self._font_lg.render(str(self.highestFloor), True, _C_WHITE)
-        label_surf  = self._font_sm.render('FLOOR', True, _C_GREY)
-        scroll_surf = self._font_sm.render(f'scroll {self.totalScrolled:.0f}', True, _C_GREY)
-        self._screen.blit(floor_surf,  (WALL_WIDTH + 6, 6))
-        self._screen.blit(label_surf,  (WALL_WIDTH + 6, 34))
-        self._screen.blit(scroll_surf, (WALL_WIDTH + 6, 52))
+        # 5. HUD (mirrors drawHUD())
+        self._draw_hud()
 
         pg.display.flip()
 
+    def _harold_frame_idx(self) -> int:
+        """Mirror JS frame selection logic from drawPlayer()."""
+        if self.touchingLeftWall or self.touchingRightWall:
+            return len(HAROLD_FRAMES) - 1          # wall-touch frame
+        if self.jumping:
+            return 4 if self.velY < 0 else 8       # jump-up / fall
+        if abs(self.velX) > 3:
+            return [15, 16, 17, 18][self.animFrame % 4]   # run
+        if abs(self.velX) > 0.5:
+            return [1, 2, 3, 5][self.animFrame % 4]       # walk
+        return 0                                    # idle
+
+    def _draw_hud(self):
+        """Mirrors drawHUD() — floor top-left, score top-right, ice-blue style."""
+        pg     = self._pg
+        screen = self._screen
+
+        # HUD background bar (same semi-transparent dark strip as JS)
+        hud_surf = pg.Surface((LW, 58), pg.SRCALPHA)
+        hud_surf.fill((0, 0, 18, 115))
+        screen.blit(hud_surf, (0, 0))
+
+        def draw_outlined_text(text, font, x, y, align='left',
+                               fill=(68, 187, 255), outline=(0, 0, 0)):
+            surf   = font.render(text, True, fill)
+            o_surf = font.render(text, True, outline)
+            if align == 'right':
+                x -= surf.get_width()
+            elif align == 'center':
+                x -= surf.get_width() // 2
+            for ox, oy in ((-2,0),(2,0),(0,-2),(0,2),(-1,-1),(1,-1),(-1,1),(1,1)):
+                screen.blit(o_surf, (x + ox, y + oy))
+            screen.blit(surf, (x, y))
+
+        # Floor number — top-left
+        draw_outlined_text(str(self.highestFloor), self._font_num,
+                           WALL_WIDTH + 4, 4, align='left')
+        draw_outlined_text('FLOOR', self._font_label,
+                           WALL_WIDTH + 4, 40, align='left',
+                           fill=(180, 210, 255))
+
+        # Score — top-right
+        draw_outlined_text(str(self.score), self._font_num,
+                           LW - WALL_WIDTH - 4, 4, align='right')
+        draw_outlined_text('SCORE', self._font_label,
+                           LW - WALL_WIDTH - 4, 40, align='right',
+                           fill=(180, 210, 255))
+
     def tick(self):
-        """Cap frame rate. Call after draw() in interactive mode."""
         if self._render and self._clock:
             self._clock.tick(self._fps)
 
     def poll_events(self):
-        """
-        Process pygame events.
-        Returns (left, right, jump, quit) from keyboard state.
-        """
+        """Returns (left, right, jump, quit) from keyboard."""
         if not self._render:
             return False, False, False, False
-        pg  = self._pg
+        pg    = self._pg
         quit_ = False
         for ev in pg.event.get():
             if ev.type == pg.QUIT:
@@ -342,10 +497,9 @@ class IcyTower:
             self._pg.quit()
 
 
-# ── AI watch mode helper ──────────────────────────────────────────────────────
+# ── AI numpy forward pass ─────────────────────────────────────────────────────
 
 def _nn_forward(flat_w: np.ndarray, state: np.ndarray) -> np.ndarray:
-    """Numpy forward pass (no Keras) — matches neural_net.py architecture."""
     from neural_net import INPUT_SIZE, HIDDEN1, HIDDEN2, OUTPUT_SIZE
     shapes = [
         (INPUT_SIZE, HIDDEN1), (HIDDEN1,),
@@ -368,7 +522,6 @@ def _nn_forward(flat_w: np.ndarray, state: np.ndarray) -> np.ndarray:
 # ── Entry points ──────────────────────────────────────────────────────────────
 
 def play_human():
-    """Human-controlled game at 60 fps."""
     game  = IcyTower(render=True, fps=60)
     state = game.reset()
     while True:
@@ -384,22 +537,19 @@ def play_human():
 
 
 def play_ai(weights_path: str = 'best_weights.json'):
-    """Watch the trained AI agent play at 60 fps."""
-    import json, os
+    import json
     if not os.path.exists(weights_path):
         print(f'No weights at {weights_path} — run train.py first.')
         return
 
-    import os as _os
-    if 'KERAS_BACKEND' not in _os.environ:
-        _os.environ['KERAS_BACKEND'] = 'jax'
-    from neural_net import build_model, set_flat_weights, get_flat_weights
+    if 'KERAS_BACKEND' not in os.environ:
+        os.environ['KERAS_BACKEND'] = 'jax'
+    from neural_net import build_model, get_flat_weights
 
     model = build_model()
     with open(weights_path) as f:
         data = json.load(f)
-    ws = [np.array(w, dtype=np.float32) for w in data['weights']]
-    model.set_weights(ws)
+    model.set_weights([np.array(w, dtype=np.float32) for w in data['weights']])
     flat_w = get_flat_weights(model)
 
     game  = IcyTower(render=True, fps=60)
@@ -409,14 +559,15 @@ def play_ai(weights_path: str = 'best_weights.json'):
         if quit_:
             break
         out   = _nn_forward(flat_w, state)
-        left  = bool(out[0] > 0.5)
-        right = bool(out[1] > 0.5)
-        jump  = bool(out[2] > 0.5)
-        state, _, done = game.step(left, right, jump)
+        state, _, done = game.step(
+            bool(out[0] > 0.5),
+            bool(out[1] > 0.5),
+            bool(out[2] > 0.5),
+        )
         game.draw()
         game.tick()
         if done:
-            print(f'Episode end — floor {game.highestFloor}  scroll {game.totalScrolled:.0f}')
+            print(f'Episode — floor {game.highestFloor}  scroll {game.totalScrolled:.0f}')
             state = game.reset()
     game.close()
 
