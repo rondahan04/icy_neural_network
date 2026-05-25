@@ -265,7 +265,7 @@ class IcyTower:
         if left and self.velX > -PLAYER_SPEED:
             self.velX  -= 1.0
             self.facing = -1
-        if jump and not self.jumping:
+        if jump and wasOnGround and not self.jumping:
             self.jumping = True
             self.velY    = baseJump - abs(self.velX)
 
