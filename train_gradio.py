@@ -68,12 +68,14 @@ def np_forward(w: np.ndarray, state: np.ndarray) -> np.ndarray:
 GEN_TIMEOUT_SECS = 120   # hard wall-clock kill per generation
 
 
-def run_generation_parallel(weights_list, render_every=4, gen_seed=None):
+def run_generation_parallel(weights_list, render_every=4, gen_seed=None,
+                            template_sequence=None):
     """
     Step all agents simultaneously each physics frame.
     - gen_seed: all agents reset with the same seed so platform layouts are
       identical within a generation — eliminates luck from fitness comparisons.
       Pass a different seed each generation so agents must generalize.
+    - template_sequence: list of template IDs for curriculum learning (None = random).
     - Any agent that throws an exception is marked done immediately (no retry).
     - If the generation exceeds GEN_TIMEOUT_SECS wall-clock, all survivors
       are killed and the generation ends — prevents infinite-loop hangs.
@@ -82,7 +84,10 @@ def run_generation_parallel(weights_list, render_every=4, gen_seed=None):
     """
     n = len(weights_list)
     sims = [IcyTowerSim() for _ in range(n)]
-    states = np.array([s.reset(seed=gen_seed) for s in sims], dtype=np.float32)
+    states = np.array(
+        [s.reset(seed=gen_seed, template_sequence=template_sequence) for s in sims],
+        dtype=np.float32,
+    )
 
     frame = 0
     deadline = time.monotonic() + GEN_TIMEOUT_SECS
@@ -334,17 +339,38 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
     best_history: list[float] = []
     avg_history:  list[float] = []
 
+    # Curriculum phase:
+    #   0 → single easiest template (learn basic physics)
+    #   1 → fixed 3-template tower [0,1,2] (memorize a tower)
+    #   2 → all 10 templates shuffled per gen (generalize)
+    # Transitions driven by trailing 5-gen average fitness.
+    curriculum_phase = 0
+    _PHASE1_THRESH = 3_000.0
+    _PHASE2_THRESH = 15_000.0
+
+    def _get_template_sequence(phase: int, rng_seed: int) -> list[int]:
+        if phase == 0:
+            return [0]
+        if phase == 1:
+            return [0, 1, 2]
+        # Phase 2: shuffle all 10 templates using gen_seed for reproducibility
+        rng = np.random.default_rng(rng_seed)
+        return rng.permutation(10).tolist()
+
     chart       = render_chart([], [], 0, num_generations)
     placeholder = Image.new('RGB', (LW, LH), (26, 26, 46))
-    yield placeholder, chart, "Initializing..."
+    yield placeholder, chart, "Initializing... (Phase 0: basic physics)"
 
     for gen in range(1, num_generations + 1):
         last_sims = None
         last_done = None
 
         gen_seed = int(np.random.randint(0, 2**31))  # same layout for all agents this gen
+        template_sequence = _get_template_sequence(curriculum_phase, gen_seed)
+
         for sims, done_flags, is_final in run_generation_parallel(
-            ga.population, render_every=render_every, gen_seed=gen_seed
+            ga.population, render_every=render_every, gen_seed=gen_seed,
+            template_sequence=template_sequence,
         ):
             last_sims = sims
             last_done = done_flags
@@ -355,7 +381,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
                 game_img = render_game(sims, done_flags, scores, gen, num_generations)
                 status   = (
                     f"Gen {gen}/{num_generations} — {alive}/{pop_size} alive  |  "
-                    f"best={max(scores):.0f}"
+                    f"best={max(scores):.0f}  |  Phase {curriculum_phase}"
                 )
                 yield game_img, chart, status
 
@@ -374,6 +400,14 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
         set_flat_weights(export_model, ga.population[best_idx])
         save_best_weights(export_model, OUTPUT_PATH)
 
+        # Curriculum phase advancement (trailing 5-gen average)
+        if len(avg_history) >= 5:
+            trail_avg = float(np.mean(avg_history[-5:]))
+            if curriculum_phase == 0 and trail_avg >= _PHASE1_THRESH:
+                curriculum_phase = 1
+            elif curriculum_phase == 1 and trail_avg >= _PHASE2_THRESH:
+                curriculum_phase = 2
+
         # Evolve population (adaptive mutation runs before crossover/mutate)
         ga._adapt_mutation(best)
         elite         = ga._select_elite()
@@ -389,7 +423,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
             game_img,
             chart,
             f"Gen {gen}/{num_generations} complete — best={best:.0f}  avg={avg:.0f}  "
-            f"mut_std={ga.mutation_std:.3f}  (weights saved)",
+            f"mut_std={ga.mutation_std:.3f}  Phase={curriculum_phase}  (weights saved)",
         )
 
     yield (

@@ -778,13 +778,48 @@ const STANDARD_WIDTH = Math.round(LW * 0.27); // ~108px — default platform
 const NARROW_WIDTH = Math.round(LW * 0.12); // ~48px  — difficult platform
 const VERTICAL_GAP = 90; // fixed px between platforms — one platform per Y level
 
+// 10 fixed templates × 10 floors each — mirrors icy_tower.py PLATFORM_TEMPLATES exactly
+// Each entry: [x_norm, is_narrow]  actual x = 4 + x_norm*(LW-8-pw)
+const PLATFORM_TEMPLATES = [
+    [[0.35,false],[0.50,false],[0.25,false],[0.60,false],[0.42,false],[0.32,false],[0.55,false],[0.22,false],[0.62,false],[0.45,false]],
+    [[0.15,false],[0.65,false],[0.20,false],[0.60,false],[0.18,false],[0.68,false],[0.22,false],[0.58,false],[0.16,false],[0.64,false]],
+    [[0.55,false],[0.40,false],[0.62,false],[0.30,false],[0.58,false],[0.38,false],[0.65,false],[0.28,false],[0.60,false],[0.42,false]],
+    [[0.10,false],[0.72,false],[0.15,false],[0.68,false],[0.12,false],[0.75,false],[0.08,false],[0.70,false],[0.14,false],[0.66,false]],
+    [[0.38,false],[0.52,true],[0.28,false],[0.60,true],[0.42,false],[0.30,true],[0.55,false],[0.24,true],[0.58,false],[0.35,true]],
+    [[0.35,true],[0.50,true],[0.25,true],[0.62,true],[0.40,true],[0.28,true],[0.55,true],[0.20,true],[0.65,true],[0.38,true]],
+    [[0.12,true],[0.55,true],[0.08,true],[0.60,true],[0.15,true],[0.50,true],[0.10,true],[0.58,true],[0.14,true],[0.52,true]],
+    [[0.10,true],[0.70,true],[0.08,true],[0.72,true],[0.12,true],[0.68,true],[0.06,true],[0.74,true],[0.10,true],[0.66,true]],
+    [[0.15,true],[0.68,true],[0.05,true],[0.78,true],[0.18,true],[0.65,true],[0.08,true],[0.75,true],[0.12,true],[0.70,true]],
+    [[0.05,true],[0.80,true],[0.08,true],[0.75,true],[0.04,true],[0.82,true],[0.06,true],[0.78,true],[0.05,true],[0.76,true]],
+];
+
+// Shuffled template sequence for this game session (randomized = Phase 3 generalization)
+function _makeTemplateSequence() {
+    const arr = Array.from({length: 10}, (_, i) => i);
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+}
+let _templateSeq = _makeTemplateSequence();
+
+function _templateEntry(floorNum) {
+    const block = Math.floor((floorNum - 1) / 10);
+    const tmplId = _templateSeq[block % _templateSeq.length];
+    const entryIdx = (floorNum - 1) % 10;
+    return PLATFORM_TEMPLATES[tmplId][entryIdx];
+}
+
 let floorCounter = 10; // tracks the next floor number assigned on recycle
 
 let platforms = [];
 for (let i = 0; i < 10; i++) {
-    const pw = STANDARD_WIDTH;
+    const floorNum = i + 1;
+    const [xNorm, isNarrow] = _templateEntry(floorNum);
+    const pw = isNarrow ? NARROW_WIDTH : STANDARD_WIDTH;
     platforms.push({
-        x: 4 + Math.random() * (LW - 8 - pw),
+        x: 4 + xNorm * (LW - 8 - pw),
         y: LH - VERTICAL_GAP * (i + 1),
         width: pw,
         height: 14,
@@ -792,7 +827,7 @@ for (let i = 0; i < 10; i++) {
         standTimer: 0,
         falling: false,
         fallVelY: 0,
-        floorNumber: i + 1,
+        floorNumber: floorNum,
         enemy: null,
         star: null,
         spring: null
@@ -1149,11 +1184,11 @@ function recyclePlatform(p) {
     floorCounter++;
     p.floorNumber = floorCounter;
 
-    // 3. Width — floors 1-15: always wide; floor 16+: ramps 2% per floor, caps at 70%
-    const narrowChance = Math.min(0.7, Math.max(0, (p.floorNumber - 15) * 0.02));
-    const pw = Math.random() < narrowChance ? NARROW_WIDTH : STANDARD_WIDTH;
+    // 3. Width/position from template
+    const [xNorm, isNarrow] = _templateEntry(p.floorNumber);
+    const pw = isNarrow ? NARROW_WIDTH : STANDARD_WIDTH;
     p.width = pw;
-    p.x = 4 + Math.random() * (LW - 8 - pw);
+    p.x = 4 + xNorm * (LW - 8 - pw);
 
     p.iceOffset = Math.random() * 1000;
     p.standTimer = 0;
@@ -1262,11 +1297,14 @@ function restartGame() {
     sessionCoins = 0;
     nextCoinThreshold = 1000;
 
+    _templateSeq = _makeTemplateSequence();  // new shuffle each game
     platforms = [];
     for (let i = 0; i < 10; i++) {
-        const pw = STANDARD_WIDTH;
+        const floorNum = i + 1;
+        const [xNorm, isNarrow] = _templateEntry(floorNum);
+        const pw = isNarrow ? NARROW_WIDTH : STANDARD_WIDTH;
         platforms.push({
-            x: 4 + Math.random() * (LW - 8 - pw),
+            x: 4 + xNorm * (LW - 8 - pw),
             y: LH - VERTICAL_GAP * (i + 1),
             width: pw,
             height: 14,
@@ -1274,7 +1312,7 @@ function restartGame() {
             standTimer: 0,
             falling: false,
             fallVelY: 0,
-            floorNumber: i + 1,
+            floorNumber: floorNum,
             enemy: null,
             star: null,
             spring: null,

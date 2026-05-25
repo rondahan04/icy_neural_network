@@ -42,6 +42,43 @@ NUM_PLATFORMS = 10
 NUM_NEARBY    = 3
 MAX_FRAMES    = 3600
 
+# ── Platform templates — 10 fixed layouts × 10 floors each ───────────────────
+# Each entry: (x_norm, is_narrow)
+# x_norm: fractional position within playable span [0, 1]
+# actual x = 4 + x_norm * (LW - 8 - platform_width)
+PLATFORM_TEMPLATES = [
+    # 0 – easiest: wide, clustered center
+    [(0.35,False),(0.50,False),(0.25,False),(0.60,False),(0.42,False),
+     (0.32,False),(0.55,False),(0.22,False),(0.62,False),(0.45,False)],
+    # 1 – easy: wide, gentle left/right alternation
+    [(0.15,False),(0.65,False),(0.20,False),(0.60,False),(0.18,False),
+     (0.68,False),(0.22,False),(0.58,False),(0.16,False),(0.64,False)],
+    # 2 – easy-medium: wide, staircase right
+    [(0.55,False),(0.40,False),(0.62,False),(0.30,False),(0.58,False),
+     (0.38,False),(0.65,False),(0.28,False),(0.60,False),(0.42,False)],
+    # 3 – medium: wide, larger swings
+    [(0.10,False),(0.72,False),(0.15,False),(0.68,False),(0.12,False),
+     (0.75,False),(0.08,False),(0.70,False),(0.14,False),(0.66,False)],
+    # 4 – medium: mixed wide/narrow, center
+    [(0.38,False),(0.52,True),(0.28,False),(0.60,True),(0.42,False),
+     (0.30,True),(0.55,False),(0.24,True),(0.58,False),(0.35,True)],
+    # 5 – medium-hard: all narrow, center cluster
+    [(0.35,True),(0.50,True),(0.25,True),(0.62,True),(0.40,True),
+     (0.28,True),(0.55,True),(0.20,True),(0.65,True),(0.38,True)],
+    # 6 – medium-hard: narrow, left-leaning
+    [(0.12,True),(0.55,True),(0.08,True),(0.60,True),(0.15,True),
+     (0.50,True),(0.10,True),(0.58,True),(0.14,True),(0.52,True)],
+    # 7 – hard: narrow, wide swings
+    [(0.10,True),(0.70,True),(0.08,True),(0.72,True),(0.12,True),
+     (0.68,True),(0.06,True),(0.74,True),(0.10,True),(0.66,True)],
+    # 8 – hard: narrow, zigzag extremes
+    [(0.15,True),(0.68,True),(0.05,True),(0.78,True),(0.18,True),
+     (0.65,True),(0.08,True),(0.75,True),(0.12,True),(0.70,True)],
+    # 9 – hardest: narrow, far extremes
+    [(0.05,True),(0.80,True),(0.08,True),(0.75,True),(0.04,True),
+     (0.82,True),(0.06,True),(0.78,True),(0.05,True),(0.76,True)],
+]
+
 _ASSET_DIR = os.path.join(os.path.dirname(__file__), 'assets', 'photos')
 
 # ── Sprite data — mirrors game.js constants exactly ───────────────────────────
@@ -180,11 +217,28 @@ class IcyTower:
             self._harold_cache[key] = surf
         return self._harold_cache[key]
 
+    # ── Template helpers ──────────────────────────────────────────────────────
+
+    def _template_entry(self, floor_num: int):
+        """Return (x_norm, is_narrow) for floor_num, or (None, False) if random."""
+        if not self.template_sequence:
+            return None, False
+        block = (floor_num - 1) // 10
+        tmpl_id = self.template_sequence[block % len(self.template_sequence)]
+        entry_idx = (floor_num - 1) % 10
+        return PLATFORM_TEMPLATES[tmpl_id][entry_idx]
+
     # ── Initialisation ────────────────────────────────────────────────────────
 
-    def reset(self, seed=None):
+    def reset(self, seed=None, template_sequence=None):
+        """
+        template_sequence: list of template IDs (0-9). Platforms for floor N use
+        template template_sequence[(N-1)//10 % len(template_sequence)].
+        None = original random behavior.
+        """
         if seed is not None:
             random.seed(seed)
+        self.template_sequence = template_sequence
 
         self.x        = float(LW / 2 - PLAYER_W / 2)
         self.y        = float(GROUND_TOP - PLAYER_H)
@@ -213,15 +267,18 @@ class IcyTower:
         self.bestCombo     = 0
         self.lastLandedWorldHeight = 22.0
 
-        pw = float(STANDARD_WIDTH)
         self.platforms = []
         for i in range(NUM_PLATFORMS):
+            floor_num = i + 1
+            x_norm, is_narrow = self._template_entry(floor_num)
+            pw = float(NARROW_WIDTH if is_narrow else STANDARD_WIDTH)
+            px = float(4 + x_norm * (LW - 8 - pw)) if x_norm is not None else float(4 + random.random() * (LW - 8 - pw))
             self.platforms.append({
-                'x':           float(4 + random.random() * (LW - 8 - pw)),
+                'x':           px,
                 'y':           float(LH - VERTICAL_GAP * (i + 1)),
                 'width':       pw,
                 'height':      float(PLATFORM_H),
-                'floorNumber': i + 1,
+                'floorNumber': floor_num,
                 'standTimer':  0,
                 'falling':     False,
                 'fallVelY':    0.0,
@@ -239,10 +296,16 @@ class IcyTower:
         self.floorCounter   += 1
         p['floorNumber']     = self.floorCounter
 
-        narrow_chance = min(0.7, max(0.0, (p['floorNumber'] - 15) * 0.02))
-        pw        = float(NARROW_WIDTH if random.random() < narrow_chance else STANDARD_WIDTH)
+        x_norm, is_narrow = self._template_entry(p['floorNumber'])
+        if x_norm is not None:
+            pw = float(NARROW_WIDTH if is_narrow else STANDARD_WIDTH)
+            px = float(4 + x_norm * (LW - 8 - pw))
+        else:
+            narrow_chance = min(0.7, max(0.0, (p['floorNumber'] - 15) * 0.02))
+            pw = float(NARROW_WIDTH if random.random() < narrow_chance else STANDARD_WIDTH)
+            px = float(4 + random.random() * (LW - 8 - pw))
         p['width']    = pw
-        p['x']        = float(4 + random.random() * (LW - 8 - pw))
+        p['x']        = px
         p['standTimer'] = 0
         p['falling']  = False
         p['fallVelY'] = 0.0
