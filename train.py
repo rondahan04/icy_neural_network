@@ -16,7 +16,6 @@ if 'KERAS_BACKEND' not in os.environ:
     os.environ['KERAS_BACKEND'] = 'jax'
 
 import matplotlib
-matplotlib.use('TkAgg')           # change to 'Qt5Agg' if TkAgg is unavailable
 import matplotlib.pyplot as plt
 import numpy as np
 
