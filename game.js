@@ -74,15 +74,16 @@ function aiGameState(onGround) {
     // sim behaviour where on_ground reflects end-of-previous-frame state.
     const LW_ = LW, LH_ = LH, WALL_W = WALL_WIDTH, PLAY_W = LW_ - 2 * WALL_W;
     const px_n = (player.x - WALL_W) / PLAY_W;
-    const py_n = player.y / LH_;
+    const GROUND_TOP_ = LH_ - 22;
+    const py_n = Math.max(0, Math.min(1, (GROUND_TOP_ - player.y) / GROUND_TOP_));
     const vx_n = Math.max(-1, Math.min(1, player.velX / player.speed));
     const vy_n = Math.max(-1, Math.min(1, player.velY / 20));
     const on_g = onGround ? 1 : 0;
     const cx = player.x + player.width / 2;
 
-    const sorted = [...platforms].sort((a, b) =>
-        Math.abs(a.y - player.y) - Math.abs(b.y - player.y)
-    );
+    const above = platforms.filter(p => p.y < player.y).sort((a, b) => (player.y - a.y) - (player.y - b.y));
+    const below = platforms.filter(p => p.y >= player.y).sort((a, b) => (a.y - player.y) - (b.y - player.y));
+    const sorted = [...above, ...below];
     const feats = [];
     for (let i = 0; i < 3; i++) {
         if (i < sorted.length) {
