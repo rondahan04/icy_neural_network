@@ -1,0 +1,111 @@
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+body,
+html {
+    overflow: hidden;
+    width: 100%;
+    height: 100%;
+    height: 100svh;
+    background: #000;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    font-family: 'Press Start 2P', monospace;
+}
+
+#game-wrapper {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+}
+
+/* Canvas frame — glowing border */
+#canvas-frame {
+    position: relative;
+    line-height: 0;
+    box-shadow:
+        0 0 0 2px #3a4060,
+        0 0 24px 6px #1a2040aa,
+        0 0 48px 10px #10162a66;
+}
+
+canvas {
+    display: block;
+}
+
+/* ── Mobile virtual gamepad overlay ─────────────────────────── */
+#mobile-controls {
+    position: absolute;
+    inset: 0;                     /* covers the full canvas-frame */
+    pointer-events: none;         /* container is pass-through; only children capture */
+    z-index: 10;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+}
+
+#dpad {
+    position: absolute;
+    bottom: 22px;
+    left: 18px;
+    width: 130px;
+    height: 56px;
+    border-radius: 28px;
+    background: rgba(255, 255, 255, 0.15);
+    border: 2px solid rgba(255, 255, 255, 0.30);
+    pointer-events: all;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    box-sizing: border-box;
+    transition: background 0.08s;
+}
+
+#dpad.active-left  { background: rgba(100, 200, 255, 0.28); }
+#dpad.active-right { background: rgba(100, 200, 255, 0.28); }
+
+.dpad-arrow {
+    color: rgba(255, 255, 255, 0.55);
+    font-size: 18px;
+    line-height: 1;
+    pointer-events: none;
+}
+
+#jump-btn {
+    position: absolute;
+    bottom: 16px;
+    right: 18px;
+    width: 68px;
+    height: 68px;
+    border-radius: 50%;
+    background: rgba(255, 210, 0, 0.20);
+    border: 2px solid rgba(255, 210, 0, 0.45);
+    pointer-events: all;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+    color: rgba(255, 255, 255, 0.55);
+    font-family: 'Press Start 2P', monospace;
+    letter-spacing: 0;
+    transition: background 0.08s;
+}
+
+#jump-btn.active { background: rgba(255, 210, 0, 0.45); }

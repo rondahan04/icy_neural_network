@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta
+            name="viewport"
+            content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+        />
+        <title>Icy Tower</title>
+        <link rel="icon" type="image/png" href="assets/photos/harold_face.png" />
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+        <link
+            href="https://fonts.googleapis.com/css2?family=Bangers&display=swap"
+            rel="stylesheet"
+        />
+        <link rel="stylesheet" href="style.css" />
+    </head>
+    <body>
+        <div id="game-wrapper">
+            <div id="canvas-frame">
+                <canvas id="gameCanvas" width="400" height="600"></canvas>
+                <!-- Mobile virtual gamepad — hidden on desktop, shown via JS on touch devices -->
+                <div id="mobile-controls" style="display: none" aria-hidden="true">
+                    <div id="dpad">
+                        <span class="dpad-arrow">&#9664;</span>
+                        <span class="dpad-arrow">&#9654;</span>
+                    </div>
+                    <div id="jump-btn">JUMP</div>
+                </div>
+            </div>
+        </div>
+        <!-- AI Mode button — loads best_weights.json produced by train.py -->
+        <div style="text-align:center;margin-top:10px;">
+            <button id="aiModeBtn"
+                onclick="loadAI()"
+                style="padding:10px 24px;font-size:16px;font-weight:bold;
+                       background:#1565c0;color:#fff;border:none;border-radius:8px;
+                       cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,0.3);">
+                🤖 Load AI (run train.py first)
+            </button>
+        </div>
+        <video id="camFeed" style="display: none" playsinline autoplay muted></video>
+        <script
+            src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"
+            crossorigin="anonymous"
+        ></script>
+        <script
+            src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"
+            crossorigin="anonymous"
+        ></script>
+        <script src="game.js"></script>
+    </body>
+</html>
