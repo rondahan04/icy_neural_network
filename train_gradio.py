@@ -197,22 +197,18 @@ def render_game(sims, done_flags, scores, gen, total_gen):
         plat_img = _pil_get_platform(assets, pw_, p['floorNumber'])
         img.paste(plat_img, (px_, py_), plat_img)
 
-    # 5. All agents — Harold sprite (alive) or gray rect (dead)
+    # 5. Alive agents only — dead agents vanish (they fell off)
     for i, sim in enumerate(sims):
+        if done_flags[i]:
+            continue
         disp_y = int(sim.y + sim.totalScrolled - ref_scroll)
         disp_x = int(sim.x)
         if disp_y > LH + 10 or disp_y + PLAYER_H < -10:
             continue
-        if done_flags[i]:
-            ghost = Image.new('RGBA', (PLAYER_W, PLAYER_H), (80, 80, 80, 140))
-            cx = max(WALL_WIDTH, min(LW - WALL_WIDTH - PLAYER_W, disp_x))
-            cy = max(0, min(LH - PLAYER_H, disp_y))
-            img.paste(ghost, (cx, cy), ghost)
-        else:
-            harold = _pil_get_harold(assets, _harold_frame(sim), sim.facing)
-            cx = max(WALL_WIDTH, min(LW - WALL_WIDTH - PLAYER_W, disp_x))
-            cy = max(0, min(LH - PLAYER_H, disp_y))
-            img.paste(harold, (cx, cy), harold)
+        harold = _pil_get_harold(assets, _harold_frame(sim), sim.facing)
+        cx = max(WALL_WIDTH, min(LW - WALL_WIDTH - PLAYER_W, disp_x))
+        cy = max(0, min(LH - PLAYER_H, disp_y))
+        img.paste(harold, (cx, cy), harold)
 
     # 6. HUD bar
     hud = Image.new('RGBA', (LW, 22), (0, 0, 18, 180))
@@ -279,7 +275,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
     avg_history:  list[float] = []
 
     chart       = render_chart([], [], 0, num_generations)
-    placeholder = Image.new('RGB', (LW, LH), _BG)
+    placeholder = Image.new('RGB', (LW, LH), (26, 26, 46))
     yield placeholder, chart, "Initializing..."
 
     for gen in range(1, num_generations + 1):
@@ -291,7 +287,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
         ):
             last_sims = sims
             last_done = done_flags
-            scores    = [float(s.totalScrolled * 10 + s.highestFloor * 50) for s in sims]
+            scores    = [float((LH - s.minY) * 2 + s.totalScrolled * 10 + s.highestFloor * 100) for s in sims]
 
             if not is_final:
                 alive    = sum(1 for d in done_flags if not d)
@@ -304,7 +300,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
 
         # ── Generation complete: record fitness, evolve, update chart ──────
         for i, sim in enumerate(last_sims):
-            ga.fitness[i] = float(sim.totalScrolled * 10 + sim.highestFloor * 50)
+            ga.fitness[i] = float((LH - sim.minY) * 2 + sim.totalScrolled * 10 + sim.highestFloor * 100)
 
         best_idx = int(np.argmax(ga.fitness))
         best     = float(ga.fitness[best_idx])

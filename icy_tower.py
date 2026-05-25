@@ -207,7 +207,11 @@ class IcyTower:
         self.done          = False
         self.floorCounter  = 10
         self.highestFloor  = 0
+        self.minY          = float(GROUND_TOP - PLAYER_H)  # tracks highest point reached
         self.score         = 0
+        self.combo         = 0
+        self.bestCombo     = 0
+        self.lastLandedWorldHeight = 22.0
 
         pw = float(STANDARD_WIDTH)
         self.platforms = []
@@ -218,6 +222,7 @@ class IcyTower:
                 'width':       pw,
                 'height':      float(PLATFORM_H),
                 'floorNumber': i + 1,
+                'standTimer':  0,
                 'falling':     False,
                 'fallVelY':    0.0,
             })
@@ -238,6 +243,7 @@ class IcyTower:
         pw        = float(NARROW_WIDTH if random.random() < narrow_chance else STANDARD_WIDTH)
         p['width']    = pw
         p['x']        = float(4 + random.random() * (LW - 8 - pw))
+        p['standTimer'] = 0
         p['falling']  = False
         p['fallVelY'] = 0.0
 
@@ -283,9 +289,11 @@ class IcyTower:
         # Scroll
         if self.y < LH / 4:
             scroll              = abs(self.velY)
+            speed_multiplier    = 4 if scroll >= 9 else 3 if scroll >= 6 else 2 if scroll >= 3 else 1
             self.y             += scroll
             self.totalScrolled += scroll
             self.groundY       += scroll
+            self.score         += int(np.ceil(scroll * speed_multiplier))
             for p in self.platforms:
                 p['y'] += scroll
                 if p['y'] > LH + 20:
@@ -313,6 +321,9 @@ class IcyTower:
             self.velY         = 0.0
             self.onGround     = True
             self.wallJumpUsed = False
+            if not wasOnGround and self.combo > 0:
+                self.combo = 0
+                self.lastLandedWorldHeight = 22.0
 
         # Platforms
         for p in self.platforms:
@@ -337,8 +348,28 @@ class IcyTower:
                 self.y            = p['y'] - PLAYER_H
                 self.onGround     = True
                 self.wallJumpUsed = False
+                if not wasOnGround:
+                    world_h = self.totalScrolled + LH - p['y']
+                    if world_h > self.lastLandedWorldHeight + 20:
+                        self.combo += 1
+                        if self.combo > self.bestCombo:
+                            self.bestCombo = self.combo
+                        self.score += self.combo * 15
+                        self.lastLandedWorldHeight = world_h
+                    else:
+                        self.combo = 0
+                        self.lastLandedWorldHeight = world_h
                 if p['floorNumber'] > self.highestFloor:
                     self.highestFloor = p['floorNumber']
+                p['standTimer'] += 1
+                if p['standTimer'] >= 240:
+                    p['falling'] = True
+                    p['fallVelY'] = 0.0
+            else:
+                p['standTimer'] = 0
+
+        if self.y < self.minY:
+            self.minY = self.y
 
         self.frame += 1
         if self.frame >= MAX_FRAMES:
@@ -350,13 +381,19 @@ class IcyTower:
 
     def _state(self) -> np.ndarray:
         px_n = (self.x - WALL_WIDTH) / PLAY_WIDTH
-        py_n = self.y / LH
+        # Height from ground: 0.0 at ground, increases as player climbs
+        py_n = float(np.clip((GROUND_TOP - self.y) / GROUND_TOP, 0.0, 1.0))
         vx_n = float(np.clip(self.velX / PLAYER_SPEED, -1.0, 1.0))
         vy_n = float(np.clip(self.velY / 20.0,         -1.0, 1.0))
         on_g = 1.0 if self.onGround else 0.0
 
-        cx       = self.x + PLAYER_W / 2
-        sorted_p = sorted(self.platforms, key=lambda p: abs(p['y'] - self.y))
+        cx = self.x + PLAYER_W / 2
+        # Platforms above player first (reachable), then nearest overall as fallback
+        above = sorted([p for p in self.platforms if p['y'] < self.y],
+                       key=lambda p: self.y - p['y'])
+        below = sorted([p for p in self.platforms if p['y'] >= self.y],
+                       key=lambda p: p['y'] - self.y)
+        sorted_p = above + below
 
         feats = []
         for i in range(NUM_NEARBY):

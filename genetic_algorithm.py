@@ -57,12 +57,13 @@ class GeneticAlgorithm:
             jump  = bool(out[2] > 0.5)
             state, _, done = sim.step(left, right, jump)
 
-        # Composite fitness:
-        #   total_scrolled × 10 → primary reward (height climbed past scroll zone)
-        #   highest_floor  × 50 → bonus per floor (dense early signal, floors 1-7 reachable from ground)
-        # Multipliers chosen so a floor-7 random agent (~350) beats a scroll-only agent
-        # only when scrolling starts becoming consistent.
-        return float(sim.totalScrolled * 10 + sim.highestFloor * 50)
+        # Composite fitness (three tiers of signal):
+        #   (LH - minY) * 2  → partial credit for height reached even without landing on a platform
+        #   totalScrolled*10 → primary reward once agent starts climbing consistently
+        #   highestFloor*100 → strong bonus per platform landed on
+        from icy_tower import LH
+        height_credit = float(LH - sim.minY) * 2.0
+        return height_credit + sim.totalScrolled * 10.0 + sim.highestFloor * 100.0
 
     def evaluate_all(self, progress_callback=None):
         """Evaluate every agent in the population; optionally call progress_callback(i, fitness)."""
@@ -82,16 +83,19 @@ class GeneticAlgorithm:
 
     def _crossover(self, parents: list[np.ndarray]) -> list[np.ndarray]:
         """
-        Uniform crossover: for each position, randomly pick gene from parent A or B.
-        Fills the population back to pop_size; parents survive unchanged.
+        Uniform crossover + diversity injection.
+        Bottom 10% of offspring are fresh random weights to prevent gene-pool collapse.
         """
+        num_random = max(1, self.pop_size // 10)
         children = list(parents)  # elites pass through unchanged
         n = len(parents)
-        while len(children) < self.pop_size:
+        while len(children) < self.pop_size - num_random:
             a, b = np.random.choice(n, 2, replace=False)
             mask = np.random.rand(len(parents[0])) < 0.5
             child = np.where(mask, parents[a], parents[b]).astype(np.float32)
             children.append(child)
+        for _ in range(num_random):
+            children.append(random_flat_weights(self._model))
         return children
 
     # ── Mutation ──────────────────────────────────────────────────────────────

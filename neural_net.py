@@ -50,9 +50,15 @@ def set_flat_weights(model: keras.Model, flat: np.ndarray):
 
 
 def random_flat_weights(model: keras.Model) -> np.ndarray:
-    """Xavier-ish random initialisation for a fresh agent."""
-    total = sum(int(np.prod(w.shape)) for w in model.weights)
-    return np.random.randn(total).astype(np.float32) * 0.5
+    """He init for weight matrices, zero init for biases."""
+    parts = []
+    for w in model.weights:
+        if len(w.shape) == 1:
+            parts.append(np.zeros(w.shape, dtype=np.float32))
+        else:
+            fan_in = w.shape[0]
+            parts.append((np.random.randn(*w.shape) * np.sqrt(2.0 / fan_in)).astype(np.float32))
+    return np.concatenate([p.flatten() for p in parts])
 
 
 # ── JSON export (read by the JS game's AI mode) ───────────────────────────────
