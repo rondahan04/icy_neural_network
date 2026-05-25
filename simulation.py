@@ -16,8 +16,9 @@ NARROW_WIDTH = round(LW * 0.12)    # 48
 VERTICAL_GAP = 90
 GROUND_TOP = LH - 22               # 578
 PLAY_WIDTH = LW - WALL_WIDTH * 2   # 324
+PLATFORM_H = 14                    # matches game.js p.height
 
-NUM_PLATFORMS = 7
+NUM_PLATFORMS = 10                 # game.js spawns 10, not 7
 NUM_NEARBY = 3   # platforms fed to the NN as inputs
 
 # 10 seconds max per agent; enough to show learning but not too slow in gen 1
@@ -54,9 +55,10 @@ class IcyTowerSim:
         pw = STANDARD_WIDTH
         self.platforms = []
         for i in range(NUM_PLATFORMS):
-            x = float(WALL_WIDTH + random.random() * (PLAY_WIDTH - pw))
+            x = float(4 + random.random() * (LW - 8 - pw))
             y = float(LH - VERTICAL_GAP * (i + 1))
-            self.platforms.append({'x': x, 'y': y, 'width': float(pw), 'floor': i + 1})
+            self.platforms.append({'x': x, 'y': y, 'width': float(pw),
+                                   'height': float(PLATFORM_H), 'floor': i + 1})
 
         return self._state()
 
@@ -68,7 +70,7 @@ class IcyTowerSim:
         narrow_p = min(0.7, max(0.0, (p['floor'] - 15) * 0.02))
         pw = float(NARROW_WIDTH if random.random() < narrow_p else STANDARD_WIDTH)
         p['width'] = pw
-        p['x'] = float(WALL_WIDTH + random.random() * (PLAY_WIDTH - pw))
+        p['x'] = float(4 + random.random() * (LW - 8 - pw))
 
     def _state(self) -> np.ndarray:
         # Player (normalized)
@@ -161,7 +163,7 @@ class IcyTowerSim:
             if (self.px + PLAYER_W > p['x'] and
                     self.px < p['x'] + p['width'] and
                     bot > plat_top and
-                    bot < plat_top + PLAYER_H + 2 and
+                    bot < plat_top + p['height'] + 2 and
                     self.vy >= 0):
                 self.py = plat_top - PLAYER_H
                 self.vy = 0.0
