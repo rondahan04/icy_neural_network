@@ -23,8 +23,8 @@ import gradio as gr
 
 from genetic_algorithm import GeneticAlgorithm
 from neural_net import build_model, set_flat_weights, save_best_weights
-from simulation import (
-    IcyTowerSim,
+from icy_tower import (
+    IcyTower as IcyTowerSim,
     LW, LH, WALL_WIDTH, PLAYER_W, PLAYER_H,
 )
 from neural_net import INPUT_SIZE, HIDDEN1, HIDDEN2, OUTPUT_SIZE

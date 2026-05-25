@@ -5,7 +5,7 @@ if 'KERAS_BACKEND' not in os.environ:
 
 import keras
 from neural_net import build_model, get_flat_weights, set_flat_weights, random_flat_weights
-from simulation import IcyTowerSim
+from icy_tower import IcyTower as IcyTowerSim   # headless game, zero sim gap
 
 
 class GeneticAlgorithm:
