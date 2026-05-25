@@ -1787,7 +1787,9 @@ function drawCamDebug() {
 }
 
 function updateGame() {
-    const wasOnGround = player.onGround;
+    const wasOnGround    = player.onGround;
+    const wasOnLeftWall  = player.touchingLeftWall;
+    const wasOnRightWall = player.touchingRightWall;
     player.onGround = false; // will be set true by collision checks below
     player.touchingLeftWall = false;
     player.touchingRightWall = false;
@@ -1797,7 +1799,18 @@ function updateGame() {
         const [goLeft, goRight, doJump] = nnForward(aiGameState(wasOnGround));
         if (goRight) { if (player.velX < player.speed) player.velX += 1; player.facing = 1; }
         if (goLeft)  { if (player.velX > -player.speed) player.velX -= 1; player.facing = -1; }
-        if (doJump && !player.jumping) _doJump();
+        if (doJump) {
+            if (!player.jumping) {
+                _doJump(); // normal ground jump
+            } else if ((wasOnLeftWall || wasOnRightWall) && !player.wallJumpUsed) {
+                // Wall jump — uses previous-frame wall state (touchingLeft/Right reset above)
+                player.velY = baseJump;
+                if (wasOnLeftWall) { player.velX = player.speed;  player.facing = 1;  }
+                else               { player.velX = -player.speed; player.facing = -1; }
+                player.isSpinning   = true;
+                player.wallJumpUsed = true;
+            }
+        }
     } else {
         if (keys[39]) {
             if (player.velX < player.speed) player.velX += 1;

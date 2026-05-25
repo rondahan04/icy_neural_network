@@ -254,6 +254,8 @@ class IcyTower:
             return self._state(), self.totalScrolled, True
 
         wasOnGround            = self.onGround
+        wasOnLeftWall          = self.touchingLeftWall
+        wasOnRightWall         = self.touchingRightWall
         self.onGround          = False
         self.touchingLeftWall  = False
         self.touchingRightWall = False
@@ -265,9 +267,20 @@ class IcyTower:
         if left and self.velX > -PLAYER_SPEED:
             self.velX  -= 1.0
             self.facing = -1
-        if jump and wasOnGround and not self.jumping:
+        if jump and not self.jumping:
+            # Normal ground jump — matches JS _doJump() first branch
             self.jumping = True
             self.velY    = baseJump - abs(self.velX)
+        elif jump and (wasOnLeftWall or wasOnRightWall) and not self.wallJumpUsed:
+            # Wall jump — uses previous-frame wall state, mirrors JS _doJump() else-if branch
+            self.velY = baseJump
+            if wasOnLeftWall:
+                self.velX   = float(PLAYER_SPEED)
+                self.facing = 1
+            else:
+                self.velX   = float(-PLAYER_SPEED)
+                self.facing = -1
+            self.wallJumpUsed = True
 
         # Physics
         self.velX *= friction
