@@ -313,7 +313,8 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
         set_flat_weights(export_model, ga.population[best_idx])
         save_best_weights(export_model, OUTPUT_PATH)
 
-        # Evolve population
+        # Evolve population (adaptive mutation runs before crossover/mutate)
+        ga._adapt_mutation(best)
         elite         = ga._select_elite()
         new_pop       = ga._crossover(elite)
         ga.population = ga._mutate(new_pop)
@@ -327,7 +328,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
             game_img,
             chart,
             f"Gen {gen}/{num_generations} complete — best={best:.0f}  avg={avg:.0f}  "
-            f"(weights saved)",
+            f"mut_std={ga.mutation_std:.3f}  (weights saved)",
         )
 
     yield (

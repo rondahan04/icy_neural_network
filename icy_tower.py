@@ -40,7 +40,7 @@ VERTICAL_GAP   = 90
 
 NUM_PLATFORMS = 10
 NUM_NEARBY    = 3
-MAX_FRAMES    = 600
+MAX_FRAMES    = 3600
 
 _ASSET_DIR = os.path.join(os.path.dirname(__file__), 'assets', 'photos')
 

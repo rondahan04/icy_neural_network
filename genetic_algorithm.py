@@ -42,6 +42,20 @@ class GeneticAlgorithm:
         ]
         self.fitness = np.zeros(pop_size, dtype=np.float32)
 
+        # Adaptive mutation state
+        self._stagnant_gens = 0
+        self._last_best = -np.inf
+
+        # Layer boundaries for layer-wise crossover: [w1+b1, w2+b2, w3+b3]
+        # Derived from model weight shapes so stays in sync with architecture changes.
+        sizes = [int(np.prod(w.shape)) for w in self._model.weights]
+        # Pair consecutive (kernel, bias) into layers
+        self._layer_splits: list[int] = []
+        acc = 0
+        for k, b in zip(sizes[::2], sizes[1::2]):
+            acc += k + b
+            self._layer_splits.append(acc)
+
     # ── Evaluation ────────────────────────────────────────────────────────────
 
     def _run_agent(self, flat_weights: np.ndarray) -> float:
@@ -82,17 +96,23 @@ class GeneticAlgorithm:
 
     def _crossover(self, parents: list[np.ndarray]) -> list[np.ndarray]:
         """
-        Uniform crossover + diversity injection.
-        Bottom 10% of offspring are fresh random weights to prevent gene-pool collapse.
+        Layer-wise crossover: each layer (kernel+bias pair) is taken wholesale
+        from one parent. Preserves intra-layer weight coordination.
+        Bottom 10% of offspring are fresh random weights for diversity.
         """
         num_random = max(1, self.pop_size // 10)
         children = list(parents)  # elites pass through unchanged
         n = len(parents)
+        splits = self._layer_splits  # e.g. [240, 376, 403]
         while len(children) < self.pop_size - num_random:
             a, b = np.random.choice(n, 2, replace=False)
-            mask = np.random.rand(len(parents[0])) < 0.5
-            child = np.where(mask, parents[a], parents[b]).astype(np.float32)
-            children.append(child)
+            segments_a = np.split(parents[a], splits[:-1])
+            segments_b = np.split(parents[b], splits[:-1])
+            child_segs = [
+                sa if np.random.rand() < 0.5 else sb
+                for sa, sb in zip(segments_a, segments_b)
+            ]
+            children.append(np.concatenate(child_segs).astype(np.float32))
         for _ in range(num_random):
             children.append(random_flat_weights(self._model))
         return children
@@ -100,15 +120,30 @@ class GeneticAlgorithm:
     # ── Mutation ──────────────────────────────────────────────────────────────
 
     def _mutate(self, population: list[np.ndarray]) -> list[np.ndarray]:
-        """Add Gaussian noise to all non-elite agents."""
+        """
+        Gaussian mutation on non-elite agents with adaptive std.
+        std doubles after 5 stagnant generations; decays 10% each improving generation.
+        """
         result = []
         for i, w in enumerate(population):
             if i < self.elite_count:
-                result.append(w)  # elite agents never mutated
+                result.append(w)
             else:
                 noise = (np.random.randn(*w.shape) * self.mutation_std).astype(np.float32)
                 result.append(w + noise)
         return result
+
+    def _adapt_mutation(self, best_fitness: float):
+        """Update mutation_std based on fitness improvement."""
+        if best_fitness > self._last_best + 1.0:
+            self._stagnant_gens = 0
+            self.mutation_std = max(0.01, self.mutation_std * 0.9)
+        else:
+            self._stagnant_gens += 1
+            if self._stagnant_gens >= 5:
+                self.mutation_std = min(0.5, self.mutation_std * 2.0)
+                self._stagnant_gens = 0
+        self._last_best = max(self._last_best, best_fitness)
 
     # ── Full generation step ──────────────────────────────────────────────────
 
@@ -119,15 +154,18 @@ class GeneticAlgorithm:
         """
         self.evaluate_all(progress_callback)
 
+        best_idx = int(np.argmax(self.fitness))
+        self._adapt_mutation(float(self.fitness[best_idx]))
+
         elite = self._select_elite()
         new_pop = self._crossover(elite)
         self.population = self._mutate(new_pop)
         self.generation += 1
 
-        best_idx = int(np.argmax(self.fitness))
         return {
             'generation':    self.generation,
             'best_fitness':  float(self.fitness[best_idx]),
             'avg_fitness':   float(np.mean(self.fitness)),
             'best_weights':  self.population[best_idx].copy(),
+            'mutation_std':  self.mutation_std,
         }
