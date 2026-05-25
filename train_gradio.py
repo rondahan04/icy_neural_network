@@ -310,11 +310,23 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
     if warm_start:
         seed = _load_best_flat()
         if seed is not None:
-            # Top elite_count slots = best weights + tiny noise; rest random
-            for i in range(pop_size):
-                noise_scale = 0.02 * (i / max(pop_size - 1, 1))
-                ga.population[i] = (seed + np.random.randn(*seed.shape).astype(np.float32) * noise_scale)
-            ga._last_best = float('inf')  # skip stagnation check on gen 1
+            n = len(seed)
+            third = pop_size // 3
+            # Zone A (0..third): exact best + tiny noise — preserve what works
+            for i in range(third):
+                noise = np.random.randn(n).astype(np.float32) * 0.02
+                ga.population[i] = seed + noise
+            # Zone B (third..2*third): best + moderate noise — explore nearby
+            for i in range(third, 2 * third):
+                noise = np.random.randn(n).astype(np.float32) * 0.15
+                ga.population[i] = seed + noise
+            # Zone C (2*third..end): completely random — maintain gene-pool diversity
+            from neural_net import random_flat_weights
+            _tmp_model = build_model()
+            for i in range(2 * third, pop_size):
+                ga.population[i] = random_flat_weights(_tmp_model)
+            # Seed adaptive mutation from actual loaded fitness (not inf)
+            ga._last_best = -np.inf  # will naturally update after gen 1
 
     best_history: list[float] = []
     avg_history:  list[float] = []
