@@ -14,7 +14,7 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 if 'KERAS_BACKEND' not in os.environ:
     os.environ['KERAS_BACKEND'] = 'jax'
@@ -26,6 +26,8 @@ from neural_net import build_model, set_flat_weights, save_best_weights
 from icy_tower import (
     IcyTower as IcyTowerSim,
     LW, LH, WALL_WIDTH, PLAYER_W, PLAYER_H,
+    PLATFORM_SPRITES, HAROLD_FRAMES, _get_platform_type,
+    GROUND_TOP, _ASSET_DIR,
 )
 from neural_net import INPUT_SIZE, HIDDEN1, HIDDEN2, OUTPUT_SIZE
 
@@ -91,75 +93,140 @@ def run_generation_parallel(weights_list, render_every=4):
     yield sims, [True] * n, True
 
 
-# ── Game canvas renderer (PIL — fast) ─────────────────────────────────────────
+# ── PIL sprite asset cache ─────────────────────────────────────────────────────
 
-_BG   = (26,  26,  46)
-_WALL = (74,  74, 106)
-_PLAT = (90, 175, 255)
-_GND  = (42,  90,  42)
-_DEAD = (80,  80,  80)
+_PIL_ASSETS: dict = {}
 
+
+def _pil_assets() -> dict:
+    if _PIL_ASSETS:
+        return _PIL_ASSETS
+    def _load(name):
+        path = os.path.join(_ASSET_DIR, name)
+        try:
+            return Image.open(path).convert('RGBA')
+        except Exception:
+            return None
+    _PIL_ASSETS['bg']        = _load('bg_play_brick.png')
+    _PIL_ASSETS['platforms'] = _load('platforms.png')
+    _PIL_ASSETS['harold']    = _load('harold.png')
+    _PIL_ASSETS['plat_cache']   = {}
+    _PIL_ASSETS['harold_cache'] = {}
+    return _PIL_ASSETS
+
+
+def _pil_get_platform(assets: dict, width: int, floor_number: int) -> Image.Image:
+    tier = _get_platform_type(floor_number)
+    key  = (width, tier)
+    cache = assets['plat_cache']
+    if key not in cache:
+        sy, sh, rh = PLATFORM_SPRITES[tier]
+        if assets['platforms']:
+            src  = assets['platforms'].crop((0, sy, 48, sy + sh))
+            surf = src.resize((max(1, width), max(1, rh)), Image.NEAREST)
+        else:
+            surf = Image.new('RGBA', (max(1, width), 8), (90, 175, 255, 255))
+        cache[key] = surf
+    return cache[key]
+
+
+def _pil_get_harold(assets: dict, frame_idx: int, facing: int) -> Image.Image:
+    key = (frame_idx, facing)
+    cache = assets['harold_cache']
+    if key not in cache:
+        sy, sh = HAROLD_FRAMES[frame_idx]
+        if assets['harold']:
+            src  = assets['harold'].crop((0, sy, 28, sy + sh))
+            surf = src.resize((PLAYER_W, PLAYER_H), Image.NEAREST)
+        else:
+            surf = Image.new('RGBA', (PLAYER_W, PLAYER_H), (255, 200, 50, 255))
+        if facing == 1:   # sprites face left — flip for right
+            surf = ImageOps.mirror(surf)
+        cache[key] = surf
+    return cache[key]
+
+
+def _harold_frame(sim) -> int:
+    if sim.touchingLeftWall or sim.touchingRightWall:
+        return 19
+    if sim.jumping:
+        return 4 if sim.velY < 0 else 8
+    if abs(sim.velX) > 3:
+        return [15, 16, 17, 18][sim.animFrame % 4]
+    if abs(sim.velX) > 0.5:
+        return [1, 2, 3, 5][sim.animFrame % 4]
+    return 0
+
+
+# ── Game canvas renderer ───────────────────────────────────────────────────────
 
 def render_game(sims, done_flags, scores, gen, total_gen):
-    """Return PIL Image showing all agents in the game world."""
-    img  = Image.new('RGB', (LW, LH), _BG)
-    draw = ImageDraw.Draw(img)
+    """Return PIL Image showing all agents with full sprites matching icy_tower.py."""
+    assets = _pil_assets()
+    img    = Image.new('RGBA', (LW, LH), (26, 26, 46, 255))
 
-    # Walls
-    draw.rectangle([0, 0, WALL_WIDTH - 1, LH], fill=_WALL)
-    draw.rectangle([LW - WALL_WIDTH, 0, LW, LH], fill=_WALL)
+    # 1. Tiled brick background
+    bg = assets['bg']
+    if bg:
+        tw, th = bg.size
+        for r in range(0, LH, th):
+            for c in range(0, LW, tw):
+                img.paste(bg, (c, r), bg)
 
-    # Viewport tracks the leading agent (highest world height)
+    # 2. Viewport — track leading agent
     ref_idx = max(
         range(len(sims)),
         key=lambda i: sims[i].totalScrolled + (LH - sims[i].y),
     )
     ref_scroll = sims[ref_idx].totalScrolled
 
-    # Ground
-    ground_y = int(sims[ref_idx].groundY)
-    if ground_y < LH:
-        draw.rectangle([WALL_WIDTH, ground_y, LW - WALL_WIDTH, LH], fill=_GND)
+    # 3. Ground
+    gy = int(sims[ref_idx].groundY)
+    if gy < LH:
+        draw_tmp = ImageDraw.Draw(img)
+        draw_tmp.rectangle([0, gy, LW, LH], fill=(20, 60, 20))
+        draw_tmp.rectangle([0, gy, LW, gy + 4], fill=(55, 170, 68))
 
-    # Platforms from reference agent's world
+    # 4. Platforms from reference agent
     for p in sims[ref_idx].platforms:
-        px, py, pw = int(p['x']), int(p['y']), int(p['width'])
-        draw.rectangle([px, py, px + pw, py + 8], fill=_PLAT)
+        py_ = int(p['y'])
+        px_ = int(p['x'])
+        pw_ = int(p['width'])
+        if py_ > LH + 20 or py_ + 40 < -5:
+            continue
+        plat_img = _pil_get_platform(assets, pw_, p['floorNumber'])
+        img.paste(plat_img, (px_, py_), plat_img)
 
-    # All agents — color by relative fitness (green=best, red=worst, gray=dead)
-    max_score = max(scores) if max(scores) > 0 else 1.0
+    # 5. All agents — Harold sprite (alive) or gray rect (dead)
     for i, sim in enumerate(sims):
-        # Position relative to reference viewport
         disp_y = int(sim.y + sim.totalScrolled - ref_scroll)
         disp_x = int(sim.x)
-
         if disp_y > LH + 10 or disp_y + PLAYER_H < -10:
-            continue  # fully off-screen
-
+            continue
         if done_flags[i]:
-            color = _DEAD
+            ghost = Image.new('RGBA', (PLAYER_W, PLAYER_H), (80, 80, 80, 140))
+            cx = max(WALL_WIDTH, min(LW - WALL_WIDTH - PLAYER_W, disp_x))
+            cy = max(0, min(LH - PLAYER_H, disp_y))
+            img.paste(ghost, (cx, cy), ghost)
         else:
-            t = float(scores[i]) / max_score
-            color = (int(255 * (1.0 - t)), int(200 * t), 50)
+            harold = _pil_get_harold(assets, _harold_frame(sim), sim.facing)
+            cx = max(WALL_WIDTH, min(LW - WALL_WIDTH - PLAYER_W, disp_x))
+            cy = max(0, min(LH - PLAYER_H, disp_y))
+            img.paste(harold, (cx, cy), harold)
 
-        x1 = max(WALL_WIDTH, min(LW - WALL_WIDTH - 1, disp_x))
-        y1 = max(0,          min(LH - 1,              disp_y))
-        x2 = max(WALL_WIDTH, min(LW - WALL_WIDTH - 1, disp_x + PLAYER_W))
-        y2 = max(0,          min(LH - 1,              disp_y + PLAYER_H))
-        if x2 > x1 and y2 > y1:
-            draw.rectangle([x1, y1, x2, y2], fill=color)
-
-    # HUD overlay
+    # 6. HUD bar
+    hud = Image.new('RGBA', (LW, 22), (0, 0, 18, 180))
+    img.paste(hud, (0, 0), hud)
+    draw = ImageDraw.Draw(img)
     alive       = sum(1 for d in done_flags if not d)
     best_scroll = max(s.totalScrolled for s in sims)
-    draw.rectangle([0, 0, LW, 18], fill=(0, 0, 0))
     draw.text(
-        (4, 2),
+        (4, 3),
         f"Gen {gen}/{total_gen}  |  {alive}/{len(sims)} alive  |  scroll={best_scroll:.0f}",
-        fill='white',
+        fill=(68, 187, 255),
     )
 
-    return img
+    return img.convert('RGB')
 
 
 # ── Fitness chart renderer (matplotlib) ───────────────────────────────────────
