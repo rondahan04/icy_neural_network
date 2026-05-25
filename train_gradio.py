@@ -20,10 +20,11 @@ from PIL import Image, ImageDraw, ImageOps
 if 'KERAS_BACKEND' not in os.environ:
     os.environ['KERAS_BACKEND'] = 'jax'
 
+import json
 import gradio as gr
 
 from genetic_algorithm import GeneticAlgorithm
-from neural_net import build_model, set_flat_weights, save_best_weights
+from neural_net import build_model, set_flat_weights, get_flat_weights, save_best_weights
 from icy_tower import (
     IcyTower as IcyTowerSim,
     LW, LH, WALL_WIDTH, PLAYER_W, PLAYER_H,
@@ -274,9 +275,26 @@ def render_chart(best_history, avg_history, current_gen, total_gen):
     return Image.open(buf).copy()
 
 
+# ── Warm-start helper ─────────────────────────────────────────────────────────
+
+def _load_best_flat() -> np.ndarray | None:
+    """Load best_weights.json → flat numpy array. Returns None if missing/corrupt."""
+    if not os.path.exists(OUTPUT_PATH):
+        return None
+    try:
+        with open(OUTPUT_PATH) as f:
+            data = json.load(f)
+        model = build_model()
+        model.set_weights([np.array(w, dtype=np.float32) for w in data['weights']])
+        return get_flat_weights(model)
+    except Exception:
+        return None
+
+
 # ── Main training generator (drives Gradio streaming) ─────────────────────────
 
-def train_live(pop_size, num_generations, elite_count, mutation_std, render_every):
+def train_live(pop_size, num_generations, elite_count, mutation_std, render_every,
+               warm_start):
     pop_size        = int(pop_size)
     num_generations = int(num_generations)
     elite_count     = int(elite_count)
@@ -288,6 +306,15 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
         elite_count=elite_count,
         mutation_std=mutation_std,
     )
+
+    if warm_start:
+        seed = _load_best_flat()
+        if seed is not None:
+            # Top elite_count slots = best weights + tiny noise; rest random
+            for i in range(pop_size):
+                noise_scale = 0.02 * (i / max(pop_size - 1, 1))
+                ga.population[i] = (seed + np.random.randn(*seed.shape).astype(np.float32) * noise_scale)
+            ga._last_best = float('inf')  # skip stagnation check on gen 1
 
     best_history: list[float] = []
     avg_history:  list[float] = []
@@ -377,12 +404,16 @@ def create_ui() -> gr.Blocks:
             # ── Parameter panel ───────────────────────────────────────────────
             with gr.Column(scale=1, min_width=280):
                 gr.Markdown("### Parameters")
-                pop_size   = gr.Slider(10, 200, value=50,   step=10,   label="Population Size")
-                num_gen    = gr.Slider(10, 500, value=100,  step=10,   label="Generations")
+                pop_size   = gr.Slider(10, 200, value=100,  step=10,   label="Population Size")
+                num_gen    = gr.Slider(10, 500, value=300,  step=10,   label="Generations")
                 elite_cnt  = gr.Slider(1,  30,  value=10,   step=1,    label="Elite Count")
                 mut_std    = gr.Slider(0.01, 0.5, value=0.1, step=0.01, label="Mutation Std")
                 rend_every = gr.Slider(1,  30,  value=4,    step=1,
                                        label="Render every N frames (lower = smoother, slower)")
+                warm_start = gr.Checkbox(
+                    value=True,
+                    label="Warm start from best_weights.json (continue previous training)",
+                )
 
                 start_btn  = gr.Button("▶ Start Training", variant="primary", size="lg")
                 status_box = gr.Textbox(label="Status", interactive=False, lines=2)
@@ -400,7 +431,7 @@ def create_ui() -> gr.Blocks:
 
         start_btn.click(
             fn=train_live,
-            inputs=[pop_size, num_gen, elite_cnt, mut_std, rend_every],
+            inputs=[pop_size, num_gen, elite_cnt, mut_std, rend_every, warm_start],
             outputs=[game_view, chart_view, status_box],
         )
 
