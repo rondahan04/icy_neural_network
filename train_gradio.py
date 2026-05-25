@@ -10,6 +10,7 @@ Chart below updates each generation with best/avg fitness.
 
 import os
 import io
+import time
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
@@ -63,9 +64,15 @@ def np_forward(w: np.ndarray, state: np.ndarray) -> np.ndarray:
 
 # ── Parallel generation runner ─────────────────────────────────────────────────
 
+GEN_TIMEOUT_SECS = 120   # hard wall-clock kill per generation
+
+
 def run_generation_parallel(weights_list, render_every=4):
     """
     Step all agents simultaneously each physics frame.
+    - Any agent that throws an exception is marked done immediately (no retry).
+    - If the generation exceeds GEN_TIMEOUT_SECS wall-clock, all survivors
+      are killed and the generation ends — prevents infinite-loop hangs.
     Yields (sims, done_list, is_final) every `render_every` frames.
     Final yield: is_final=True after all agents have terminated.
     """
@@ -74,17 +81,28 @@ def run_generation_parallel(weights_list, render_every=4):
     states = np.array([s.reset() for s in sims], dtype=np.float32)
 
     frame = 0
+    deadline = time.monotonic() + GEN_TIMEOUT_SECS
+
     while not all(s.done for s in sims):
+        # Wall-clock timeout — kill all remaining agents, end generation
+        if time.monotonic() > deadline:
+            for s in sims:
+                s.done = True
+            break
+
         for i in range(n):
             if sims[i].done:
                 continue
-            out = np_forward(weights_list[i], states[i])
-            new_state, _, _ = sims[i].step(
-                bool(out[0] > 0.5),
-                bool(out[1] > 0.5),
-                bool(out[2] > 0.5),
-            )
-            states[i] = new_state
+            try:
+                out = np_forward(weights_list[i], states[i])
+                new_state, _, _ = sims[i].step(
+                    bool(out[0] > 0.5),
+                    bool(out[1] > 0.5),
+                    bool(out[2] > 0.5),
+                )
+                states[i] = new_state
+            except Exception:
+                sims[i].done = True   # failed agent dies, generation continues
 
         frame += 1
         if frame % render_every == 0:
