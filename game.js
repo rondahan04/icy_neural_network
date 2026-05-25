@@ -140,8 +140,6 @@ let _mpCamera = null; // Camera instance ref
 const WALL_WIDTH = 38;
 const PLAY_WIDTH = LW - WALL_WIDTH * 2;
 
-const ENEMY_SPAWN_CHANCE = 0.25; // 25% per platform
-const ENEMY_FIRE_RATE = 120; // frames between shots (2 s at 60 fps)
 const STAR_SPAWN_CHANCE = 0.03; // 3% chance of a star powerup per platform
 const SPRING_SPAWN_CHANCE = 0.04; // 4% chance of a spring per platform
 
@@ -189,7 +187,6 @@ let player = {
     wallJumpUsed: false
 };
 
-let projectiles = [];
 let starTrailParticles = []; // [{x, y, alpha}] drawn behind player during invincibility
 let updateTick = 0; // incremented each physics update
 let gameOver = false;
@@ -1177,32 +1174,12 @@ function recyclePlatform(p) {
         p.star = null;
         p.spring = null;
         // Never put a moving enemy on a narrow platform — no room to pass
-        p.enemy =
-            p.width > NARROW_WIDTH && Math.random() < ENEMY_SPAWN_CHANCE ? createEnemy(p) : null;
+        p.enemy = null;
         // Coin spawns on platforms that have no enemy
         if (!p.enemy && Math.random() < COIN_SPAWN_CHANCE) {
             p.coin = createCoin(p);
         }
     }
-}
-
-// ── Enemy helpers ────────────────────────────────────────────
-
-function createEnemy(p) {
-    const r = Math.random();
-    const type = r < 0.5 ? 1 : r < 0.9 ? 2 : 3;
-    // Dimensions match each sprite's actual canvas size
-    const sprW = type === 2 ? 20 : type === 3 ? 18 : 16;
-    const sprH = type === 2 ? 16 : type === 3 ? 20 : 18;
-    return {
-        type,
-        x: p.x + p.width / 2 - sprW / 2,
-        width: sprW,
-        height: sprH,
-        dir: 1,
-        // stagger initial fire so not all type-3s shoot at once
-        fireTimer: Math.floor(Math.random() * ENEMY_FIRE_RATE)
-    };
 }
 
 function createStar(p) {
@@ -1252,7 +1229,6 @@ function restartGame() {
     lastLandedWorldHeight = 22;
     comboBreakTimer = 0;
     floorCounter = 10;
-    projectiles = [];
     gameOver = false;
     highestFloor = 0;
     bestCombo = 0;
@@ -1914,11 +1890,8 @@ function updateGame() {
             }
         });
 
-        // Ground and projectiles scroll with the world
+        // Ground scrolls with the world
         groundY += scrollAmount;
-        projectiles.forEach((proj) => {
-            proj.y += scrollAmount;
-        });
     }
 
     // Fell off the bottom of the screen → game over (star power saves you)
@@ -2081,8 +2054,6 @@ function updateGame() {
         }
     });
 
-    updateEnemies();
-
     // ── Record frame for ghost replay ─────────────────────────
     let _rfi = 0;
     if (!player.isSpinning) {
@@ -2105,92 +2076,6 @@ function updateGame() {
 
     // Advance ghost playback one physics tick
     if (loadedGhostData) ghostFrame++;
-}
-
-function updateEnemies() {
-    platforms.forEach((p) => {
-        if (!p.enemy || p.falling) return;
-        const e = p.enemy;
-        const ey = p.y - e.height;
-
-        // Type 2: patrol left/right within platform bounds
-        if (e.type === 2) {
-            e.x += e.dir * 1.5;
-            if (e.x <= p.x) {
-                e.x = p.x;
-                e.dir = 1;
-            }
-            if (e.x + e.width >= p.x + p.width) {
-                e.x = p.x + p.width - e.width;
-                e.dir = -1;
-            }
-        }
-
-        // Type 3: fire at player's position
-        if (e.type === 3) {
-            e.fireTimer++;
-            if (e.fireTimer >= ENEMY_FIRE_RATE) {
-                e.fireTimer = 0;
-                const ex = e.x + e.width / 2;
-                const eyMid = ey + e.height / 2;
-                const tx = player.x + player.width / 2;
-                const ty = player.y + player.height / 2;
-                const dx = tx - ex;
-                const dy = ty - eyMid;
-                const dist = Math.sqrt(dx * dx + dy * dy);
-                if (dist > 0) {
-                    const spd = 3;
-                    projectiles.push({
-                        x: ex - 3,
-                        y: eyMid - 3,
-                        velX: (dx / dist) * spd,
-                        velY: (dy / dist) * spd,
-                        width: 6,
-                        height: 6
-                    });
-                }
-            }
-        }
-
-        // Enemy body collision
-        if (aabb(player.x, player.y, player.width, player.height, e.x, ey, e.width, e.height)) {
-            if (player.isInvincible) {
-                p.enemy = null; // star power kills the enemy
-            } else {
-                triggerGameOver();
-            }
-        }
-    });
-
-    // Update projectiles and check hits
-    for (let i = projectiles.length - 1; i >= 0; i--) {
-        const proj = projectiles[i];
-        proj.x += proj.velX;
-        proj.y += proj.velY;
-
-        // Remove if out of bounds
-        if (proj.x < WALL_WIDTH || proj.x > LW - WALL_WIDTH || proj.y < -20 || proj.y > LH + 20) {
-            projectiles.splice(i, 1);
-            continue;
-        }
-
-        // Projectile hits player
-        if (
-            aabb(
-                player.x,
-                player.y,
-                player.width,
-                player.height,
-                proj.x,
-                proj.y,
-                proj.width,
-                proj.height
-            )
-        ) {
-            projectiles.splice(i, 1); // always remove the projectile
-            if (!player.isInvincible) triggerGameOver();
-        }
-    }
 }
 
 // ── Sprite system ────────────────────────────────────────────
@@ -2436,228 +2321,6 @@ function makePlayerSprite(legMod, jumping) {
     return c;
 }
 
-function makeGoblinSprite() {
-    const c = makeOffscreen(16, 18);
-    const p = c.getContext('2d');
-
-    // Ice crystal hat (pointy)
-    p.fillStyle = '#88ccff';
-    p.beginPath();
-    p.moveTo(8, 0);
-    p.lineTo(4, 6);
-    p.lineTo(12, 6);
-    p.closePath();
-    p.fill();
-    // Hat shine
-    p.fillStyle = 'rgba(255,255,255,0.55)';
-    p.fillRect(7, 0, 2, 5);
-    p.fillStyle = '#ffffff';
-    p.fillRect(8, 1, 1, 1);
-    // Hat base
-    p.fillStyle = '#60aaee';
-    p.fillRect(3, 5, 10, 3);
-
-    // Body (squat, icy blue)
-    p.fillStyle = '#3377bb';
-    p.fillRect(2, 7, 12, 8);
-    p.fillRect(1, 9, 14, 5);
-    // Body highlight
-    p.fillStyle = 'rgba(255,255,255,0.2)';
-    p.fillRect(2, 7, 12, 3);
-    // Body shadow sides
-    p.fillStyle = 'rgba(0,0,0,0.15)';
-    p.fillRect(2, 7, 2, 8);
-    p.fillRect(12, 7, 2, 8);
-
-    // Eyes (angry yellow slits)
-    p.fillStyle = '#ffee00';
-    p.fillRect(3, 9, 4, 3);
-    p.fillRect(9, 9, 4, 3);
-    p.fillStyle = '#000';
-    p.fillRect(4, 10, 2, 2);
-    p.fillRect(10, 10, 2, 2);
-    // Angry brows
-    p.fillStyle = '#1a4488';
-    p.fillRect(3, 8, 5, 1);
-    p.fillRect(8, 8, 5, 1);
-
-    // Fangs (white)
-    p.fillStyle = '#ffffff';
-    p.fillRect(5, 14, 2, 3);
-    p.fillRect(9, 14, 2, 3);
-
-    // Feet/base
-    p.fillStyle = '#225599';
-    p.fillRect(2, 15, 5, 3);
-    p.fillRect(9, 15, 5, 3);
-
-    return c;
-}
-
-function makeBatSprite(wingsDown) {
-    const c = makeOffscreen(20, 16);
-    const p = c.getContext('2d');
-
-    // Wings
-    p.fillStyle = '#a8c8e8';
-    if (!wingsDown) {
-        // Wings spread outward
-        p.fillRect(0, 4, 5, 6);
-        p.fillRect(15, 4, 5, 6);
-        p.fillRect(1, 2, 3, 4);
-        p.fillRect(16, 2, 3, 4);
-    } else {
-        // Wings angled down
-        p.fillRect(0, 8, 5, 5);
-        p.fillRect(15, 8, 5, 5);
-        p.fillRect(1, 10, 3, 4);
-        p.fillRect(16, 10, 3, 4);
-    }
-    // Wing membrane highlight
-    p.fillStyle = 'rgba(255,255,255,0.22)';
-    if (!wingsDown) {
-        p.fillRect(1, 4, 2, 5);
-        p.fillRect(17, 4, 2, 5);
-    } else {
-        p.fillRect(1, 8, 2, 4);
-        p.fillRect(17, 8, 2, 4);
-    }
-
-    // Body (pale white-blue)
-    p.fillStyle = '#c8e0f8';
-    p.fillRect(5, 4, 10, 10);
-    p.fillRect(4, 6, 12, 7);
-    // Body highlight
-    p.fillStyle = 'rgba(255,255,255,0.25)';
-    p.fillRect(5, 4, 10, 3);
-
-    // Big round eyes
-    p.fillStyle = '#ffffff';
-    p.fillRect(6, 6, 4, 4);
-    p.fillRect(10, 6, 4, 4);
-    p.fillStyle = '#002244';
-    p.fillRect(7, 7, 2, 2);
-    p.fillRect(11, 7, 2, 2);
-    // Eye shine
-    p.fillStyle = '#ffffff';
-    p.fillRect(7, 7, 1, 1);
-    p.fillRect(11, 7, 1, 1);
-
-    // Tiny fangs
-    p.fillStyle = '#ffffff';
-    p.fillRect(8, 12, 1, 2);
-    p.fillRect(11, 12, 1, 2);
-
-    // Ears
-    p.fillStyle = '#b0cce8';
-    p.fillRect(5, 2, 3, 3);
-    p.fillRect(12, 2, 3, 3);
-
-    return c;
-}
-
-function makeWizardSprite() {
-    // Wizard base — iris is drawn dynamically to track the player
-    const c = makeOffscreen(18, 20);
-    const p = c.getContext('2d');
-
-    // Robe (purple)
-    p.fillStyle = '#6600aa';
-    p.fillRect(3, 8, 12, 12);
-    p.fillRect(2, 11, 14, 7);
-    // Robe highlight
-    p.fillStyle = 'rgba(255,255,255,0.12)';
-    p.fillRect(3, 8, 4, 12);
-    // Robe bottom trim
-    p.fillStyle = '#440077';
-    p.fillRect(2, 18, 14, 2);
-    // Robe magic sparkles
-    p.fillStyle = '#cc88ff';
-    p.fillRect(4, 12, 1, 1);
-    p.fillRect(8, 16, 1, 1);
-    p.fillRect(12, 11, 1, 1);
-
-    // Pointed hat (dark purple)
-    p.fillStyle = '#440077';
-    p.fillRect(4, 4, 10, 5);
-    p.beginPath();
-    p.moveTo(9, 0);
-    p.lineTo(4, 5);
-    p.lineTo(14, 5);
-    p.closePath();
-    p.fill();
-    // Hat highlight
-    p.fillStyle = 'rgba(180,100,255,0.3)';
-    p.fillRect(9, 0, 3, 4);
-    // Star on hat
-    p.fillStyle = '#ffdd00';
-    p.fillRect(8, 1, 2, 1);
-    p.fillRect(7, 2, 4, 1);
-    p.fillRect(8, 3, 2, 1);
-
-    // Face
-    p.fillStyle = '#c8a070';
-    p.fillRect(5, 5, 8, 5);
-
-    // Large eye sclera (iris drawn dynamically each frame)
-    p.fillStyle = '#ffffff';
-    p.beginPath();
-    p.arc(9, 7, 3, 0, Math.PI * 2);
-    p.fill();
-
-    // Staff
-    p.fillStyle = '#8855aa';
-    p.fillRect(15, 6, 2, 14);
-    // Staff orb glow
-    p.fillStyle = 'rgba(100,200,255,0.35)';
-    p.beginPath();
-    p.arc(16, 5, 4, 0, Math.PI * 2);
-    p.fill();
-    // Staff orb core
-    p.fillStyle = '#88eeff';
-    p.beginPath();
-    p.arc(16, 5, 3, 0, Math.PI * 2);
-    p.fill();
-    p.fillStyle = 'rgba(255,255,255,0.65)';
-    p.beginPath();
-    p.arc(15, 4, 1.5, 0, Math.PI * 2);
-    p.fill();
-
-    return c;
-}
-
-function makeProjectileSprite() {
-    const c = makeOffscreen(10, 10);
-    const p = c.getContext('2d');
-    // Outer glow
-    p.fillStyle = 'rgba(100,200,255,0.35)';
-    p.beginPath();
-    p.arc(5, 5, 5, 0, Math.PI * 2);
-    p.fill();
-    // Ice diamond
-    p.fillStyle = '#90d8ff';
-    p.beginPath();
-    p.moveTo(5, 0);
-    p.lineTo(9, 5);
-    p.lineTo(5, 10);
-    p.lineTo(1, 5);
-    p.closePath();
-    p.fill();
-    // Inner lighter diamond
-    p.fillStyle = '#c8f0ff';
-    p.beginPath();
-    p.moveTo(5, 2);
-    p.lineTo(8, 5);
-    p.lineTo(5, 8);
-    p.lineTo(2, 5);
-    p.closePath();
-    p.fill();
-    // Highlight
-    p.fillStyle = '#ffffff';
-    p.fillRect(4, 1, 2, 3);
-    return c;
-}
-
 function initSprites() {
     // 0. Graffiti HUD digits 0-9
     // 1. Background brick tile (78 × 28) — tiled across play area
@@ -2731,14 +2394,6 @@ function initSprites() {
     sprites.playerWalk1 = makePlayerSprite(-1, false);
     sprites.playerJump = makePlayerSprite(0, true);
 
-    // 5. Enemy sprites
-    sprites.enemyGoblin = makeGoblinSprite(); // type 1: stationary ice goblin
-    sprites.enemyBatA = makeBatSprite(false); // type 2: bat wings out
-    sprites.enemyBatB = makeBatSprite(true); // type 2: bat wings down
-    sprites.enemyWizard = makeWizardSprite(); // type 3: frost wizard
-
-    // 6. Projectile (ice shard)
-    sprites.projectile = makeProjectileSprite();
 }
 
 // ── Draw helpers ────────────────────────────────────────────
@@ -3192,54 +2847,6 @@ function drawHUD() {
         ctx.fillText(numStr, numX, comboY);
         ctx.restore();
     }
-}
-
-function drawEnemy(e, ey) {
-    const ex = Math.round(e.x);
-    const ry = Math.round(ey);
-
-    if (e.type === 1) {
-        // Ice goblin — stationary
-        ctx.drawImage(sprites.enemyGoblin, ex, ry);
-    } else if (e.type === 2) {
-        // Snow bat — alternating wing animation via time
-        const batSpr =
-            Math.floor(Date.now() / 180) % 2 === 0 ? sprites.enemyBatA : sprites.enemyBatB;
-        if (e.dir < 0) {
-            ctx.save();
-            ctx.translate(ex + e.width, ry);
-            ctx.scale(-1, 1);
-            ctx.drawImage(batSpr, 0, 0);
-            ctx.restore();
-        } else {
-            ctx.drawImage(batSpr, ex, ry);
-        }
-    } else if (e.type === 3) {
-        // Frost wizard — base sprite + dynamic tracking iris
-        ctx.drawImage(sprites.enemyWizard, ex, ry);
-        // Dynamic iris that tracks the player
-        const eyeCx = ex + 9;
-        const eyeCy = ry + 7;
-        const dx = player.x + player.width / 2 - eyeCx;
-        const dy = player.y + player.height / 2 - eyeCy;
-        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-        const ix = eyeCx + (dx / dist) * 2;
-        const iy = eyeCy + (dy / dist) * 2;
-        ctx.fillStyle = '#cc00ff';
-        ctx.beginPath();
-        ctx.arc(ix, iy, 2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#000';
-        ctx.beginPath();
-        ctx.arc(ix, iy, 1, 0, Math.PI * 2);
-        ctx.fill();
-    }
-}
-
-function drawProjectiles() {
-    projectiles.forEach((proj) => {
-        ctx.drawImage(sprites.projectile, Math.round(proj.x - 2), Math.round(proj.y - 2));
-    });
 }
 
 // ── Draw a single stat row with separator line ───────────────
@@ -4427,12 +4034,10 @@ function gameLoop(timestamp) {
         drawGround();
         platforms.forEach(drawPlatform);
         platforms.forEach((p) => {
-            if (p.enemy) drawEnemy(p.enemy, p.y - p.enemy.height);
             if (p.star) drawStarPowerup(p);
             if (p.spring) drawSpring(p);
             if (p.coin) drawCoin(p);
         });
-        drawProjectiles();
         if (loadedGhostData) drawGhost();
         drawPlayer();
         drawHUD();
