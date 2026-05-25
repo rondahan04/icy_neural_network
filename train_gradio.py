@@ -287,7 +287,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
         ):
             last_sims = sims
             last_done = done_flags
-            scores    = [float((LH - s.minY) * 2 + s.totalScrolled * 10 + s.highestFloor * 100) for s in sims]
+            scores    = [float((LH - s.minY) * 0.5 + s.highestFloor * 1000) for s in sims]
 
             if not is_final:
                 alive    = sum(1 for d in done_flags if not d)
@@ -300,7 +300,7 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
 
         # ── Generation complete: record fitness, evolve, update chart ──────
         for i, sim in enumerate(last_sims):
-            ga.fitness[i] = float((LH - sim.minY) * 2 + sim.totalScrolled * 10 + sim.highestFloor * 100)
+            ga.fitness[i] = float((LH - sim.minY) * 0.5 + sim.highestFloor * 1000)
 
         best_idx = int(np.argmax(ga.fitness))
         best     = float(ga.fitness[best_idx])

@@ -57,13 +57,12 @@ class GeneticAlgorithm:
             jump  = bool(out[2] > 0.5)
             state, _, done = sim.step(left, right, jump)
 
-        # Composite fitness (three tiers of signal):
-        #   (LH - minY) * 2  → partial credit for height reached even without landing on a platform
-        #   totalScrolled*10 → primary reward once agent starts climbing consistently
-        #   highestFloor*100 → strong bonus per platform landed on
+        # Floor is the primary goal.
+        # Height credit (tiny) gives nonzero signal in Gen 1 before any agent lands on a platform.
+        # Once floor > 0, floor*1000 dominates — agents that reach higher floors always win.
         from icy_tower import LH
-        height_credit = float(LH - sim.minY) * 2.0
-        return height_credit + sim.totalScrolled * 10.0 + sim.highestFloor * 100.0
+        height_credit = float(LH - sim.minY) * 0.5
+        return height_credit + float(sim.highestFloor) * 1000.0
 
     def evaluate_all(self, progress_callback=None):
         """Evaluate every agent in the population; optionally call progress_callback(i, fitness)."""
