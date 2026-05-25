@@ -68,14 +68,16 @@ function nnForward(state) {
     return [out[0] > 0.5, out[1] > 0.5, out[2] > 0.5];
 }
 
-function aiGameState() {
-    // Must mirror simulation.py _state() — same normalisation
+function aiGameState(onGround) {
+    // Must mirror simulation.py _state() — same normalisation.
+    // onGround must be passed as wasOnGround (before the frame reset) to match
+    // sim behaviour where on_ground reflects end-of-previous-frame state.
     const LW_ = LW, LH_ = LH, WALL_W = WALL_WIDTH, PLAY_W = LW_ - 2 * WALL_W;
     const px_n = (player.x - WALL_W) / PLAY_W;
     const py_n = player.y / LH_;
     const vx_n = Math.max(-1, Math.min(1, player.velX / player.speed));
     const vy_n = Math.max(-1, Math.min(1, player.velY / 20));
-    const on_g = player.onGround ? 1 : 0;
+    const on_g = onGround ? 1 : 0;
     const cx = player.x + player.width / 2;
 
     const sorted = [...platforms].sort((a, b) =>
@@ -1815,7 +1817,7 @@ function updateGame() {
 
     // ── AI input (overrides keyboard when AI_MODE is active) ────────────────
     if (AI_MODE && _aiWeights) {
-        const [goLeft, goRight, doJump] = nnForward(aiGameState());
+        const [goLeft, goRight, doJump] = nnForward(aiGameState(wasOnGround));
         if (goRight) { if (player.velX < player.speed) player.velX += 1; player.facing = 1; }
         if (goLeft)  { if (player.velX > -player.speed) player.velX -= 1; player.facing = -1; }
         if (doJump && !player.jumping) _doJump();
