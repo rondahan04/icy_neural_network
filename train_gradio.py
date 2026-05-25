@@ -68,9 +68,12 @@ def np_forward(w: np.ndarray, state: np.ndarray) -> np.ndarray:
 GEN_TIMEOUT_SECS = 120   # hard wall-clock kill per generation
 
 
-def run_generation_parallel(weights_list, render_every=4):
+def run_generation_parallel(weights_list, render_every=4, gen_seed=None):
     """
     Step all agents simultaneously each physics frame.
+    - gen_seed: all agents reset with the same seed so platform layouts are
+      identical within a generation — eliminates luck from fitness comparisons.
+      Pass a different seed each generation so agents must generalize.
     - Any agent that throws an exception is marked done immediately (no retry).
     - If the generation exceeds GEN_TIMEOUT_SECS wall-clock, all survivors
       are killed and the generation ends — prevents infinite-loop hangs.
@@ -79,7 +82,7 @@ def run_generation_parallel(weights_list, render_every=4):
     """
     n = len(weights_list)
     sims = [IcyTowerSim() for _ in range(n)]
-    states = np.array([s.reset() for s in sims], dtype=np.float32)
+    states = np.array([s.reset(seed=gen_seed) for s in sims], dtype=np.float32)
 
     frame = 0
     deadline = time.monotonic() + GEN_TIMEOUT_SECS
@@ -339,8 +342,9 @@ def train_live(pop_size, num_generations, elite_count, mutation_std, render_ever
         last_sims = None
         last_done = None
 
+        gen_seed = int(np.random.randint(0, 2**31))  # same layout for all agents this gen
         for sims, done_flags, is_final in run_generation_parallel(
-            ga.population, render_every=render_every
+            ga.population, render_every=render_every, gen_seed=gen_seed
         ):
             last_sims = sims
             last_done = done_flags
