@@ -34,8 +34,7 @@ from icy_tower import (IcyTower as IcyTowerSim, LW, LH, WALL_WIDTH,
                        PLATFORM_SPRITES, HAROLD_FRAMES, _get_platform_type)
 from train_gradio import (np_forward, run_generation_parallel,
                            _pil_assets, _pil_get_platform, _pil_get_harold,
-                           _harold_frame, render_game, _load_best_flat,
-                           build_story_history)
+                           _harold_frame, render_game, _load_best_flat)
 
 OUTPUT_PATH = os.path.join(os.path.dirname(__file__), 'best_weights.json')
 
@@ -91,6 +90,7 @@ def _train_worker(params: dict):
     mut_std    = float(params.get('mutation_std', 0.1))
     rend_every = int(params.get('render_every', 4))
     warm       = bool(params.get('warm_start', True))
+    save_w     = bool(params.get('save_weights', True))
 
     ga = GeneticAlgorithm(pop_size=pop_size, elite_count=elite_cnt, mutation_std=mut_std)
 
@@ -164,9 +164,10 @@ def _train_worker(params: dict):
         avg_history.append(avg)
 
         # Save weights
-        export = build_model()
-        set_flat_weights(export, ga.population[best_idx])
-        save_best_weights(export, OUTPUT_PATH)
+        if save_w:
+            export = build_model()
+            set_flat_weights(export, ga.population[best_idx])
+            save_best_weights(export, OUTPUT_PATH)
 
         # Phase advancement
         prev_phase = curriculum_phase
@@ -412,6 +413,11 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:12px;height:12px;
         <span class="cblabel">Warm Start</span>
       </div>
       <div class="cbsub">Seed from best_weights.json</div>
+      <div class="cbrow" style="margin-top:8px;">
+        <input type="checkbox" id="save-weights" checked>
+        <span class="cblabel">Save Weights</span>
+      </div>
+      <div class="cbsub">Uncheck to test without overwriting</div>
     </div>
     <div class="psec" style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;">
       <button class="start-btn" id="start-btn" onclick="toggleTraining()">&#9654; Start Training</button>
@@ -426,7 +432,12 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:12px;height:12px;
       <div class="alive-pill" id="alive-pill">-- / -- alive</div>
     </div>
     <div class="canvas-area">
-      <img id="game-img" src="" alt="Waiting for training to start...">
+      <div id="game-placeholder" style="text-align:center;color:var(--sub);">
+        <div style="font-size:36px;margin-bottom:14px;opacity:.3">&#9654;</div>
+        <div style="font-family:var(--mono);font-size:12px;letter-spacing:1px;">Configure &amp; start training</div>
+        <div style="font-size:10px;margin-top:6px;opacity:.6;">Live agent feed will appear here</div>
+      </div>
+      <img id="game-img" src="" alt="" style="display:none;">
     </div>
   </div>
 
@@ -513,6 +524,7 @@ function getParams() {
     mutation_std:  parseFloat(document.getElementById('v-mut').textContent),
     render_every:  parseInt(document.getElementById('v-rend').textContent),
     warm_start:    document.getElementById('warm-start').checked,
+    save_weights:  document.getElementById('save-weights').checked,
   };
 }
 
@@ -544,6 +556,8 @@ async function stopTraining() {
   document.getElementById('start-btn').classList.remove('running');
   document.getElementById('status-dot').classList.remove('active');
   if (es) { es.close(); es = null; }
+  document.getElementById('game-img').style.display = 'none';
+  document.getElementById('game-placeholder').style.display = '';
 }
 
 function subscribeSSE() {
@@ -552,7 +566,11 @@ function subscribeSSE() {
 
   es.addEventListener('frame', e => {
     const d = JSON.parse(e.data);
-    document.getElementById('game-img').src = 'data:image/png;base64,' + d.img;
+    const img = document.getElementById('game-img');
+    const ph  = document.getElementById('game-placeholder');
+    img.src = 'data:image/png;base64,' + d.img;
+    img.style.display = '';
+    ph.style.display  = 'none';
   });
 
   es.addEventListener('chart', e => {

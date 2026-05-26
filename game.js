@@ -793,7 +793,7 @@ const PLATFORM_TEMPLATES = [
     [[0.05,true],[0.80,true],[0.08,true],[0.75,true],[0.04,true],[0.82,true],[0.06,true],[0.78,true],[0.05,true],[0.76,true]],
 ];
 
-// Shuffled template sequence for this game session (randomized = Phase 3 generalization)
+// Template sequence — AI mode uses [0] (matches training), human uses shuffled
 function _makeTemplateSequence() {
     const arr = Array.from({length: 10}, (_, i) => i);
     for (let i = arr.length - 1; i > 0; i--) {
@@ -802,7 +802,7 @@ function _makeTemplateSequence() {
     }
     return arr;
 }
-let _templateSeq = _makeTemplateSequence();
+let _templateSeq = [0]; // locked to training template until game start resets it
 
 function _templateEntry(floorNum) {
     const block = Math.floor((floorNum - 1) / 10);
@@ -816,8 +816,8 @@ let floorCounter = 10; // tracks the next floor number assigned on recycle
 let platforms = [];
 for (let i = 0; i < 10; i++) {
     const floorNum = i + 1;
-    const [xNorm, isNarrow] = _templateEntry(floorNum);
-    const pw = isNarrow ? NARROW_WIDTH : STANDARD_WIDTH;
+    const [xNorm] = _templateEntry(floorNum);
+    const pw = STANDARD_WIDTH;
     platforms.push({
         x: 4 + xNorm * (LW - 8 - pw),
         y: LH - VERTICAL_GAP * (i + 1),
@@ -1184,9 +1184,9 @@ function recyclePlatform(p) {
     floorCounter++;
     p.floorNumber = floorCounter;
 
-    // 3. Width/position from template
-    const [xNorm, isNarrow] = _templateEntry(p.floorNumber);
-    const pw = isNarrow ? NARROW_WIDTH : STANDARD_WIDTH;
+    // 3. Always wide — no narrow platforms
+    const [xNorm] = _templateEntry(p.floorNumber);
+    const pw = STANDARD_WIDTH;
     p.width = pw;
     p.x = 4 + xNorm * (LW - 8 - pw);
 
@@ -1301,8 +1301,8 @@ function restartGame() {
     platforms = [];
     for (let i = 0; i < 10; i++) {
         const floorNum = i + 1;
-        const [xNorm, isNarrow] = _templateEntry(floorNum);
-        const pw = isNarrow ? NARROW_WIDTH : STANDARD_WIDTH;
+        const [xNorm] = _templateEntry(floorNum);
+        const pw = STANDARD_WIDTH;
         platforms.push({
             x: 4 + xNorm * (LW - 8 - pw),
             y: LH - VERTICAL_GAP * (i + 1),
