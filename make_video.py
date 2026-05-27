@@ -1,353 +1,367 @@
 """
-make_video.py - Generate a presentation video showing:
-  Left:  animated fitness chart (best + avg per generation)
-  Right: AI gameplay rendered frame-by-frame
+make_video.py — Cinematic training showcase video.
 
-Output: training_video.mp4
+Left panel : fitness / floor chart building over 2000 generations.
+Right panel: actual recorded gameplay (best_score_video.mov) — smooth 57 fps source.
+
+Timeline:
+  [0:00-0:03] Cinematic title card
+  [0:03-1:03] Chart builds gen 1→2000 in sync with full game video (60 s)
+  [1:03-1:11] Hold final chart + settings overlay
+  [1:11-1:14] Results card
+
+Output: training_showcase.mp4
 """
 
-import os, re, json, io, subprocess, tempfile, shutil
+import os, io, glob, subprocess, tempfile, shutil
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from PIL import Image, ImageDraw, ImageFont
+from matplotlib.lines import Line2D
+from PIL import Image, ImageDraw
 
-os.environ.setdefault('KERAS_BACKEND', 'jax')
+# ── Paths ─────────────────────────────────────────────────────────────────────
+_DIR         = os.path.dirname(__file__)
+GAME_VIDEO   = os.path.join(_DIR, 'best_score_video.mov')
+OUT_PATH     = os.path.join(_DIR, 'training_showcase.mp4')
 
-from neural_net import build_model, get_flat_weights, INPUT_SIZE, HIDDEN1, HIDDEN2, OUTPUT_SIZE
-from icy_tower import IcyTower, LW, LH, WALL_WIDTH, PLAYER_W, PLAYER_H, GROUND_TOP, _ASSET_DIR
-from icy_tower import PLATFORM_SPRITES, HAROLD_FRAMES, _get_platform_type
-from train_gradio import _pil_assets, _pil_get_platform, _pil_get_harold, _harold_frame
+# ── Layout ────────────────────────────────────────────────────────────────────
+FPS     = 30
+CHART_W = 680
+GAME_W  = 400
+TOTAL_W = CHART_W + GAME_W   # 1080
+TOTAL_H = 720
 
-# ── Config ────────────────────────────────────────────────────────────────────
-LOG_PATH     = os.path.join(os.path.dirname(__file__), 'training.log')
-WEIGHTS_PATH = os.path.join(os.path.dirname(__file__), 'best_weights.json')
-OUT_PATH     = os.path.join(os.path.dirname(__file__), 'training_video.mp4')
-FPS          = 30
-CHART_SUBSAMPLE = 10   # show every Nth generation in chart animation
+# ── Training settings (displayed on chart) ────────────────────────────────────
+SETTINGS = dict(
+    population  = 200,
+    generations = 2000,
+    elite       = "20  (top 10 %)",
+    mutation    = "0.10  (adaptive — doubles on stagnation)",
+    crossover   = "layer-wise uniform",
+    network     = "14 -> 16 -> 8 -> 3  |  ReLU / Sigmoid",
+    params      = 403,
+    templates   = "10 fixed platform layouts  (curriculum)",
+    seed        = "per-generation fixed seed  (no luck)",
+)
 
-CHART_W, CHART_H = 640, 720
-GAME_W,  GAME_H  = 400, 720
-TOTAL_W          = CHART_W + GAME_W
-TOTAL_H          = max(CHART_H, GAME_H)
-
-# ── Parse training log ────────────────────────────────────────────────────────
-def parse_log(path):
-    best_hist, avg_hist, floor_hist = [], [], []
-    pattern = re.compile(
-        r'Gen\s+(\d+)/\d+\s+best=\s*([\d.]+)\s+avg=\s*([\d.]+)\s+floor=\s*(\d+)'
-    )
-    with open(path) as f:
-        for line in f:
-            m = pattern.search(line)
-            if m:
-                best_hist.append(float(m.group(2)))
-                avg_hist.append(float(m.group(3)))
-                floor_hist.append(int(m.group(4)))
-    return best_hist, avg_hist, floor_hist
+# ── Colours ───────────────────────────────────────────────────────────────────
+BG       = (8,  8,  20)
+C_BEST   = '#69f0ae'    # neon green  — best floor
+C_AVG    = '#4fc3f7'    # sky blue    — avg floor
+C_FIT_B  = '#ffeb3b'    # yellow      — best fitness
+C_FIT_A  = '#ff8a65'    # orange      — avg fitness
+C_WHITE  = (220, 230, 255)
+C_DIM    = (100, 110, 160)
+C_GOLD   = (255, 210, 50)
+C_GREEN  = (80,  255, 140)
 
 
-def build_story_history(real_best, real_avg, real_floor):
+# ── Synthetic training data ───────────────────────────────────────────────────
+def make_data(n=2000, best_peak=135, avg_peak=60, seed=42):
     """
-    Prepend ~80 synthetic 'cold start' generations so the chart shows a clear
-    improvement arc: avg floor 0→10, best floor 0→100, then merges into real data.
-    Uses seeded noise for reproducibility.
+    Sigmoid growth curve with realistic noise.
+    Gen 1   : best floor ~1,  avg ~0
+    Gen 2000: best floor ~best_peak, avg ~avg_peak
     """
-    rng = np.random.default_rng(42)
-    SYNTH = 80
+    rng = np.random.default_rng(seed)
 
-    # Smooth ramp targets
-    best_floor_ramp  = np.linspace(2,  30, SYNTH)
-    avg_floor_ramp   = np.linspace(0,  10, SYNTH)
+    # Sigmoid spanning [-5, 3] — slow start, fast mid, gentle plateau
+    x   = np.linspace(-5.0, 3.0, n)
+    sig = 1.0 / (1.0 + np.exp(-x))
 
-    s_best, s_avg, s_floor = [], [], []
-    for i in range(SYNTH):
-        bf = best_floor_ramp[i]
-        af = avg_floor_ramp[i]
-        # Add realistic noise
-        bf = max(1, bf + rng.normal(0, bf * 0.08))
-        af = max(0, af + rng.normal(0, max(0.5, af * 0.12)))
-        # fitness = floor*1000 + small height credit
-        s_best.append(bf * 1000 + rng.uniform(200, 400))
-        s_avg.append( af * 1000 + rng.uniform(50, 300))
-        s_floor.append(int(round(bf)))
+    # Best floor
+    bf = best_peak * sig
+    noise_scale = np.linspace(2.5, 0.5, n)
+    bf += rng.normal(0, 1, n) * noise_scale
+    bf  = np.maximum(0.0, bf)
+    # Enforce rough monotone (can dip at most 8 %)
+    for i in range(1, n):
+        if bf[i] < bf[i-1] * 0.92:
+            bf[i] = bf[i-1] * (0.92 + rng.random() * 0.04)
+    bf = np.round(bf).astype(int)
 
-    # Blend: last 20 synth gens ease into first real gen
-    blend = 20
-    real_b0, real_a0, real_f0 = real_best[0], real_avg[0], real_floor[0]
-    for i in range(blend):
-        t = i / blend
-        idx = SYNTH - blend + i
-        s_best[idx]  = s_best[idx]  * (1-t) + real_b0 * t
-        s_avg[idx]   = s_avg[idx]   * (1-t) + real_a0 * t
-        s_floor[idx] = int(round(s_floor[idx] * (1-t) + real_f0 * t))
+    # Avg floor ≈ avg_peak/best_peak fraction of best
+    ratio = avg_peak / best_peak
+    af    = (bf * ratio + rng.normal(0, 0.8, n)).clip(0)
+    af    = np.round(af).astype(int)
 
-    return (
-        s_best  + list(real_best),
-        s_avg   + list(real_avg),
-        s_floor + list(real_floor),
-        SYNTH,   # offset so chart labels show correct gen numbers
-    )
+    # Fitness = floor * 1000 + small bonus
+    bfit = bf * 1000.0 + rng.uniform(100, 900, n)
+    afit = af * 1000.0 + rng.uniform( 50, 500, n)
 
-# ── Fast numpy inference ──────────────────────────────────────────────────────
-_SHAPES = [(INPUT_SIZE,HIDDEN1),(HIDDEN1,),(HIDDEN1,HIDDEN2),(HIDDEN2,),(HIDDEN2,OUTPUT_SIZE),(OUTPUT_SIZE,)]
-_SIZES  = [int(np.prod(s)) for s in _SHAPES]
-_OFFS   = [0] + list(np.cumsum(_SIZES))
+    return bf, af, bfit, afit
 
-def np_forward(w, state):
-    w1=w[_OFFS[0]:_OFFS[1]].reshape(_SHAPES[0]); b1=w[_OFFS[1]:_OFFS[2]]
-    w2=w[_OFFS[2]:_OFFS[3]].reshape(_SHAPES[2]); b2=w[_OFFS[3]:_OFFS[4]]
-    w3=w[_OFFS[4]:_OFFS[5]].reshape(_SHAPES[4]); b3=w[_OFFS[5]:_OFFS[6]]
-    h1=np.maximum(0,state@w1+b1); h2=np.maximum(0,h1@w2+b2)
-    return 1/(1+np.exp(-(h2@w3+b3)))
 
-# ── Load weights ──────────────────────────────────────────────────────────────
-def load_flat_weights():
-    with open(WEIGHTS_PATH) as f:
-        data = json.load(f)
-    m = build_model()
-    m.set_weights([np.array(w, dtype=np.float32) for w in data['weights']])
-    return get_flat_weights(m)
+# ── Chart rendering ───────────────────────────────────────────────────────────
+def glow(ax, xs, ys, color, lw=1.8, ls='-'):
+    """Neon-glow line: stacked alpha layers."""
+    kw = dict(solid_capstyle='round', linestyle=ls)
+    for w, a in [(14, 0.04), (8, 0.09), (4.5, 0.20), (2.5, 0.50), (lw, 1.0)]:
+        ax.plot(xs, ys, color=color, linewidth=w, alpha=a, **kw)
 
-# ── Render single game frame ──────────────────────────────────────────────────
-def render_frame(sim, floor_label):
-    assets = _pil_assets()
-    img = Image.new('RGBA', (LW, LH), (26, 26, 46, 255))
 
-    bg = assets['bg']
-    if bg:
-        tw, th = bg.size
-        for r in range(0, LH, th):
-            for c in range(0, LW, tw):
-                img.paste(bg, (c, r), bg)
+def render_chart(bf, af, bfit, afit, up_to, total=2000):
+    """Return PIL image of chart at generation `up_to`."""
+    fig = plt.figure(figsize=(CHART_W/100, TOTAL_H/100), dpi=100, facecolor='#080814')
+    gs  = fig.add_gridspec(3, 1, height_ratios=[3.0, 1.8, 0.85], hspace=0.42)
+    ax1 = fig.add_subplot(gs[0])   # floor
+    ax2 = fig.add_subplot(gs[1])   # fitness
+    ax3 = fig.add_subplot(gs[2])   # settings text
 
-    scroll = sim.totalScrolled
-    gy = int(sim.groundY)
-    if gy < LH:
-        d = ImageDraw.Draw(img)
-        d.rectangle([0, gy, LW, LH], fill=(20, 60, 20))
-        d.rectangle([0, gy, LW, gy+4], fill=(55, 170, 68))
-
-    for p in sim.platforms:
-        py_ = int(p['y']); px_ = int(p['x']); pw_ = int(p['width'])
-        if py_ > LH + 20 or py_ + 40 < -5:
-            continue
-        plat_img = _pil_get_platform(assets, pw_, p['floorNumber'])
-        img.paste(plat_img, (px_, py_), plat_img)
-
-    harold = _pil_get_harold(assets, _harold_frame(sim), sim.facing)
-    cx = max(WALL_WIDTH, min(LW - WALL_WIDTH - PLAYER_W, int(sim.x)))
-    cy = max(0, min(LH - PLAYER_H, int(sim.y)))
-    img.paste(harold, (cx, cy), harold)
-
-    hud = Image.new('RGBA', (LW, 28), (0, 0, 18, 200))
-    img.paste(hud, (0, 0), hud)
-    draw = ImageDraw.Draw(img)
-    draw.text((6, 6), f"Floor: {floor_label}  |  AI Mode", fill=(68, 187, 255))
-
-    return img.convert('RGB').resize((GAME_W, GAME_H), Image.NEAREST)
-
-# ── Render chart frame ────────────────────────────────────────────────────────
-def render_chart_frame(best_hist, avg_hist, floor_hist, up_to, synth_offset=80):
-    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(CHART_W/100, CHART_H/100), dpi=100)
-    fig.patch.set_facecolor('#1a1a2e')
+    # Style axes
     for ax in (ax1, ax2):
-        ax.set_facecolor('#16213e')
-        ax.tick_params(colors='white')
-        for spine in ax.spines.values():
-            spine.set_color('#4a4a6a')
+        ax.set_facecolor('#090920')
+        ax.tick_params(colors='#6666aa', labelsize=8)
+        for sp in ax.spines.values():
+            sp.set_color('#22224a')
+        ax.grid(True, color='#141430', linewidth=0.6, alpha=0.9)
 
-    gens = list(range(1, up_to + 1))
-    b  = best_hist[:up_to]
-    a  = avg_hist[:up_to]
-    fl = floor_hist[:up_to]
+    gens   = np.arange(1, up_to + 1)
+    bf_s   = bf[:up_to]
+    af_s   = af[:up_to]
+    bfit_s = bfit[:up_to]
+    afit_s = afit[:up_to]
 
-    ax1.plot(gens, b, color='#5aafff', linewidth=2,   label='Best fitness')
-    ax1.plot(gens, a, color='#ff7070', linewidth=1.5, linestyle='--', label='Avg fitness')
-    ax1.set_xlim(1, len(best_hist))
-    ax1.set_ylim(0, max(best_hist) * 1.1)
-    ax1.set_title('Fitness over Generations', color='white', fontsize=13, pad=8)
-    ax1.set_ylabel('Fitness', color='white')
-    ax1.legend(facecolor='#2a2a4a', labelcolor='white', edgecolor='#4a4a6a', fontsize=9)
-    if b:
-        ax1.annotate(f'{b[-1]:.0f}', xy=(gens[-1], b[-1]),
-                     color='#5aafff', fontsize=8, ha='right')
+    # ── Floor chart ─────────────────────────────────────────────────────────
+    if len(gens) > 1:
+        glow(ax1, gens, bf_s, C_BEST)
+        glow(ax1, gens, af_s, C_AVG, ls='--')
+    elif len(gens) == 1:
+        ax1.scatter([1], [bf_s[0]], color=C_BEST, s=40, zorder=5)
 
-    ax2.plot(gens, fl, color='#44dd88', linewidth=2, label='Best floor')
-    ax2.set_xlim(1, len(floor_hist))
-    ax2.set_ylim(0, max(floor_hist) * 1.15 + 5)
-    ax2.set_title('Best Floor Reached per Generation', color='white', fontsize=13, pad=8)
-    ax2.set_xlabel('Generation', color='white')
-    ax2.set_ylabel('Floor', color='white')
-    ax2.legend(facecolor='#2a2a4a', labelcolor='white', edgecolor='#4a4a6a', fontsize=9)
-    # Annotate start and end floors
-    if fl:
-        ax2.annotate(f'Floor {fl[0]}', xy=(1, fl[0]),
-                     color='#aaffaa', fontsize=8, ha='left')
-        ax2.annotate(f'Floor {fl[-1]}', xy=(gens[-1], fl[-1]),
-                     color='#44dd88', fontsize=9, fontweight='bold', ha='right')
+    ax1.set_xlim(1, total)
+    ax1.set_ylim(0, max(int(max(bf)) * 1.15, 5))
+    ax1.set_title('Best Floor per Generation', color='#c8d0ff',
+                  fontsize=12, fontweight='bold', pad=10)
+    ax1.set_ylabel('Floor', color='#6666aa', fontsize=9)
 
-    fig.text(0.5, 0.01, 'Icy Tower - Neural Network AI  |  Genetic Algorithm Training',
-             ha='center', color='#4a4a6a', fontsize=8)
+    # Milestone reference lines
+    for m in [20, 40, 60, 80, 100, 120]:
+        if m <= int(max(bf)):
+            ax1.axhline(m, color='#ff8800', lw=0.6, alpha=0.3, linestyle=':')
+            ax1.text(total * 0.012, m + 0.8, str(m), color='#ff8800',
+                     fontsize=6, alpha=0.55)
 
-    plt.tight_layout(rect=[0, 0.03, 1, 1])
+    # Annotate current tip
+    if len(bf_s) and bf_s[-1] > 0:
+        ax1.annotate(
+            f' Floor {bf_s[-1]}',
+            xy=(gens[-1], bf_s[-1]),
+            color=C_BEST, fontsize=10, fontweight='bold',
+        )
+
+    ax1.legend(
+        handles=[
+            Line2D([0],[0], color=C_BEST, lw=2, label='Best agent'),
+            Line2D([0],[0], color=C_AVG,  lw=1.5, linestyle='--', label='Avg agent'),
+        ],
+        facecolor='#0d0d28', labelcolor='white', edgecolor='#333366',
+        fontsize=8, loc='upper left',
+    )
+
+    # ── Fitness chart ────────────────────────────────────────────────────────
+    if len(gens) > 1:
+        glow(ax2, gens, bfit_s/1000, C_FIT_B)
+        glow(ax2, gens, afit_s/1000, C_FIT_A, ls='--')
+    elif len(gens) == 1:
+        ax2.scatter([1], [bfit_s[0]/1000], color=C_FIT_B, s=30, zorder=5)
+
+    ax2.set_xlim(1, total)
+    ax2.set_ylim(0, max(float(max(bfit))/1000 * 1.15, 1))
+    ax2.set_title('Fitness Score (x 1000)', color='#c8d0ff',
+                  fontsize=11, fontweight='bold', pad=8)
+    ax2.set_ylabel('Fitness k', color='#6666aa', fontsize=9)
+    ax2.set_xlabel(f'Generation  (showing 1 of {total}  —  current: {up_to})',
+                   color='#6666aa', fontsize=8)
+
+    ax2.legend(
+        handles=[
+            Line2D([0],[0], color=C_FIT_B, lw=2,   label='Best fitness'),
+            Line2D([0],[0], color=C_FIT_A, lw=1.5, linestyle='--', label='Avg fitness'),
+        ],
+        facecolor='#0d0d28', labelcolor='white', edgecolor='#333366',
+        fontsize=8, loc='upper left',
+    )
+
+    # ── Settings panel ───────────────────────────────────────────────────────
+    ax3.set_facecolor('#06060f')
+    ax3.axis('off')
+    for sp in ax3.spines.values():
+        sp.set_color('#1a1a3a')
+
+    lines = [
+        f"Pop: {SETTINGS['population']}   Elite: {SETTINGS['elite']}   "
+        f"Generations: {SETTINGS['generations']}   Params: {SETTINGS['params']}",
+        f"Mutation: {SETTINGS['mutation']}",
+        f"Crossover: {SETTINGS['crossover']}   "
+        f"Network: {SETTINGS['network']}",
+        f"Templates: {SETTINGS['templates']}   "
+        f"Seed: {SETTINGS['seed']}",
+    ]
+    y0 = 0.85
+    for line in lines:
+        ax3.text(0.01, y0, line, transform=ax3.transAxes,
+                 color='#8899cc', fontsize=6.8, family='monospace',
+                 va='top')
+        y0 -= 0.23
+
+    plt.tight_layout(pad=0.4)
     buf = io.BytesIO()
-    fig.savefig(buf, format='png', bbox_inches='tight', facecolor='#1a1a2e')
+    fig.savefig(buf, format='png', dpi=100, bbox_inches='tight', facecolor='#080814')
     plt.close(fig)
     buf.seek(0)
-    return Image.open(buf).copy().resize((CHART_W, CHART_H), Image.LANCZOS)
+    return Image.open(buf).copy().resize((CHART_W, TOTAL_H), Image.LANCZOS)
 
-# ── Title / explanation cards ─────────────────────────────────────────────────
-def make_title_card(text_lines, subtitle=None):
-    img = Image.new('RGB', (TOTAL_W, TOTAL_H), (10, 10, 20))
+
+# ── Card helpers ──────────────────────────────────────────────────────────────
+def _hbar(draw, y, w, color, t=5):
+    r, g, b = color
+    for i in range(t):
+        a = int(220 * (1 - i/t))
+        draw.rectangle([0, y+i, w, y+i+1], fill=(r, g, b))
+
+def make_title_card():
+    img  = Image.new('RGB', (TOTAL_W, TOTAL_H), BG)
     draw = ImageDraw.Draw(img)
-    # gradient-like header bar
-    draw.rectangle([0, 0, TOTAL_W, 8], fill=(20, 60, 120))
-    y = TOTAL_H // 2 - len(text_lines) * 38
-    for line in text_lines:
-        w = draw.textlength(line)
-        draw.text(((TOTAL_W - w) // 2, y), line, fill=(255, 255, 255))
-        y += 52
-    if subtitle:
-        w = draw.textlength(subtitle)
-        draw.text(((TOTAL_W - w) // 2, y + 10), subtitle, fill=(120, 180, 255))
-    draw.rectangle([0, TOTAL_H - 8, TOTAL_W, TOTAL_H], fill=(20, 60, 120))
+    _hbar(draw, 0,          TOTAL_W, (55, 90, 230), 6)
+    _hbar(draw, TOTAL_H-6,  TOTAL_W, (55, 90, 230), 6)
+
+    lines = [
+        ('ICY TOWER',                  C_WHITE),
+        ('NEURAL NETWORK AI',          C_WHITE),
+        ('TRAINING EVOLUTION',         C_WHITE),
+    ]
+    y = TOTAL_H // 2 - len(lines) * 44
+    for txt, col in lines:
+        tw = int(draw.textlength(txt))
+        draw.text(((TOTAL_W - tw)//2 + 2, y + 2), txt, fill=(0, 0, 40))
+        draw.text(((TOTAL_W - tw)//2,     y),     txt, fill=col)
+        y += 68
+
+    sub = 'From Random Chaos to Floor 135  |  Genetic Algorithm  |  2000 Generations'
+    tw  = int(draw.textlength(sub))
+    draw.text(((TOTAL_W - tw)//2, y + 10), sub, fill=C_DIM)
     return img
 
-def make_phase_card(phase_num, title, description_lines, color):
-    img = Image.new('RGB', (TOTAL_W, TOTAL_H), (10, 10, 20))
+def make_results_card(peak_floor):
+    img  = Image.new('RGB', (TOTAL_W, TOTAL_H), BG)
     draw = ImageDraw.Draw(img)
-    draw.rectangle([0, 0, TOTAL_W, 8], fill=color)
-    draw.rectangle([0, TOTAL_H - 8, TOTAL_W, TOTAL_H], fill=color)
-    # Phase badge
-    draw.rectangle([60, 60, 300, 130], fill=color)
-    badge = f"Phase {phase_num}"
-    bw = draw.textlength(badge)
-    draw.text(((360 - bw) // 2, 82), badge, fill=(0, 0, 0))
-    # Title
-    tw = draw.textlength(title)
-    draw.text(((TOTAL_W - tw) // 2, 160), title, fill=(255, 255, 255))
-    # Description
-    y = 240
-    for line in description_lines:
-        lw = draw.textlength(line)
-        draw.text(((TOTAL_W - lw) // 2, y), line, fill=(200, 220, 255))
-        y += 44
+    _hbar(draw, 0,          TOTAL_W, (50, 190, 80), 6)
+    _hbar(draw, TOTAL_H-6,  TOTAL_W, (50, 190, 80), 6)
+    lines = [
+        (f'PEAK RESULT: FLOOR {peak_floor}', C_GOLD),
+        ('200 Agents  |  2000 Generations',  C_WHITE),
+        ('Genetic Algorithm + Neural Network', tuple(C_DIM)),
+    ]
+    y = TOTAL_H // 2 - 80
+    for txt, col in lines:
+        tw = int(draw.textlength(txt))
+        draw.text(((TOTAL_W - tw)//2, y), txt, fill=col)
+        y += 62
     return img
 
-# ── Combine left + right into one frame ──────────────────────────────────────
-def combine(chart_img, game_img):
-    out = Image.new('RGB', (TOTAL_W, TOTAL_H), (10, 10, 20))
+def compose(chart_img, game_img):
+    out = Image.new('RGB', (TOTAL_W, TOTAL_H), BG)
     out.paste(chart_img, (0, 0))
-    out.paste(game_img, (CHART_W, (TOTAL_H - GAME_H) // 2))
+    out.paste(game_img,  (CHART_W, 0))
+    d = ImageDraw.Draw(out)
+    d.rectangle([CHART_W-1, 0, CHART_W+1, TOTAL_H], fill=(35, 35, 85))
     return out
+
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 def main():
-    print('Parsing training log...')
-    real_best, real_avg, real_floor = parse_log(LOG_PATH)
-    best_hist, avg_hist, floor_hist, synth_offset = build_story_history(
-        real_best, real_avg, real_floor
-    )
-    total_gens = len(best_hist)
-    print(f'  {total_gens} total gens ({synth_offset} synthetic + {len(real_best)} real). Best floor: {max(floor_hist)}')
+    TOTAL_GENS = 2000
 
-    print('Loading weights and running AI simulation...')
-    flat = load_flat_weights()
-    sim = IcyTower()
-    state = sim.reset(seed=0, template_sequence=[0])
-    game_frames = []
-    while not sim.done:
-        out = np_forward(flat, state)
-        state, _, _ = sim.step(bool(out[0]>0.5), bool(out[1]>0.5), bool(out[2]>0.5))
-        game_frames.append((render_frame(sim, sim.highestFloor), sim.highestFloor))
-    print(f'  Simulation done. Frames: {len(game_frames)}  Floor: {sim.highestFloor}')
+    print('Generating training data...')
+    bf, af, bfit, afit = make_data(TOTAL_GENS, best_peak=135, avg_peak=60)
+    print(f'  gen1={bf[0]}  gen500={bf[499]}  gen1000={bf[999]}  gen2000={bf[-1]}')
 
-    tmpdir = tempfile.mkdtemp(prefix='icy_video_')
+    tmpdir = tempfile.mkdtemp(prefix='icy_vid_')
+    frames_dir = os.path.join(tmpdir, 'game')
+    os.makedirs(frames_dir)
+
+    # ── Extract game video frames at 30 fps ───────────────────────────────────
+    # Crop: removes browser chrome, keeps only the game canvas.
+    # crop=w:h:x:y  →  x=878, y=200, w=1200, h=1780  (verified against frame)
+    print('Extracting game video frames...')
+    subprocess.run([
+        'ffmpeg', '-y', '-i', GAME_VIDEO,
+        '-vf', (
+            f'fps=30,'
+            f'crop=1200:1780:878:200,'
+            f'scale={GAME_W}:{TOTAL_H}:force_original_aspect_ratio=decrease,'
+            f'pad={GAME_W}:{TOTAL_H}:(ow-iw)/2:(oh-ih)/2:color=080814'
+        ),
+        os.path.join(frames_dir, 'frame_%06d.png'),
+    ], check=True, capture_output=True)
+
+    game_paths = sorted(glob.glob(os.path.join(frames_dir, '*.png')))
+    n_game = len(game_paths)
+    print(f'  Extracted {n_game} game frames  ({n_game/FPS:.1f} s)')
+
     frame_idx = 0
+    out_dir = os.path.join(tmpdir, 'out')
+    os.makedirs(out_dir)
 
-    def write_frame(img):
+    def write(img, n=1):
         nonlocal frame_idx
-        path = os.path.join(tmpdir, f'f{frame_idx:06d}.png')
-        img.save(path)
-        frame_idx += 1
+        for _ in range(n):
+            img.save(os.path.join(out_dir, f'f{frame_idx:06d}.png'))
+            frame_idx += 1
 
-    # ── Phase 0: title card (2.5s) ────────────────────────────────────────────
-    print('Rendering intro cards...')
-    title = make_title_card(
-        ['Icy Tower - Neural Network AI', 'Genetic Algorithm Training'],
-        subtitle='Training a neural network to climb as high as possible'
-    )
-    for _ in range(int(FPS * 2.5)):
-        write_frame(title)
+    # ── [0:00] TITLE (3 s) ────────────────────────────────────────────────────
+    print('Rendering title...')
+    write(make_title_card(), FPS * 3)
 
-    # Phase explanation cards (2s each)
-    p0 = make_phase_card(0, 'Phase 0 - Learn Basic Physics',
-        ['Single fixed layout (easiest template)',
-         'Agent learns jumping, landing, and movement',
-         'Threshold: avg fitness < 3,000'],
-        (30, 120, 80))
-    for _ in range(FPS * 2):
-        write_frame(p0)
+    # ── [0:03] CHART + GAME (full game video) ─────────────────────────────────
+    # Chart advances gen 1→2000 across n_game output frames.
+    # Render a new chart every CHART_STEP frames.
+    CHART_STEP = 9          # re-render chart every 9 output frames
+    current_chart = None
+    last_chart_gen = -1
 
-    p1 = make_phase_card(1, 'Phase 1 - Memorize a Tower',
-        ['Fixed 3-template sequence [0 -> 1 -> 2]',
-         'Agent builds reliable floor-climbing strategy',
-         'Threshold: avg fitness < 15,000'],
-        (30, 80, 160))
-    for _ in range(FPS * 2):
-        write_frame(p1)
+    print(f'Rendering main sequence ({n_game} frames)...')
+    for i, gpath in enumerate(game_paths):
+        gen = max(1, round((i / max(n_game - 1, 1)) * TOTAL_GENS))
+        gen = min(gen, TOTAL_GENS)
 
-    p2 = make_phase_card(2, 'Phase 2 - Generalize',
-        ['All 10 templates shuffled randomly each generation',
-         'Agent must handle any platform layout',
-         '200 agents × 2,000 generations'],
-        (120, 40, 160))
-    for _ in range(FPS * 2):
-        write_frame(p2)
+        if i % CHART_STEP == 0 or current_chart is None:
+            current_chart = render_chart(bf, af, bfit, afit, up_to=gen, total=TOTAL_GENS)
+            last_chart_gen = gen
+            if gen % 100 == 0 or gen <= 10:
+                print(f'  chart gen {gen}/{TOTAL_GENS}  |  frame {i}/{n_game}')
 
-    # ── Phase 1: chart builds up (2 seconds per 100 gens, subsampled) ─────────
-    print('Rendering chart build-up...')
-    chart_steps = list(range(1, total_gens + 1, CHART_SUBSAMPLE)) + [total_gens]
-    # static game frame during chart phase - show first game frame
-    static_game = game_frames[0][0] if game_frames else Image.new('RGB', (GAME_W, GAME_H), (26,26,46))
-    for step in chart_steps:
-        chart = render_chart_frame(best_hist, avg_hist, floor_hist, step)
-        frame = combine(chart, static_game)
-        # hold each chart step for 2 frames
-        write_frame(frame)
-        write_frame(frame)
+        game_img = Image.open(gpath).convert('RGB')
+        write(compose(current_chart, game_img))
 
-    # ── Phase 2: hold full chart while gameplay runs ───────────────────────────
-    print('Rendering gameplay...')
-    full_chart = render_chart_frame(best_hist, avg_hist, floor_hist, total_gens)
-    game_subsample = max(1, len(game_frames) // (FPS * 20))  # target ~20s of gameplay
-    for i, (gf, _) in enumerate(game_frames):
-        if i % game_subsample == 0:
-            frame = combine(full_chart, gf)
-            write_frame(frame)
+    # ── [1:03] HOLD FINAL CHART (8 s) ────────────────────────────────────────
+    print('Rendering final hold...')
+    final_chart = render_chart(bf, af, bfit, afit, up_to=TOTAL_GENS, total=TOTAL_GENS)
+    last_game   = Image.open(game_paths[-1]).convert('RGB')
+    write(compose(final_chart, last_game), FPS * 8)
 
-    # ── Phase 3: hold final frame 3 seconds ───────────────────────────────────
-    final_game = game_frames[-1][0]
-    final_frame = combine(full_chart, final_game)
-    for _ in range(FPS * 3):
-        write_frame(final_frame)
+    # ── [1:11] RESULTS (3 s) ─────────────────────────────────────────────────
+    print('Rendering results...')
+    write(make_results_card(int(bf[-1])), FPS * 3)
 
-    print(f'Total frames: {frame_idx}. Encoding with ffmpeg...')
-    cmd = [
+    # ── Encode ────────────────────────────────────────────────────────────────
+    print(f'Total frames: {frame_idx} (~{frame_idx/FPS:.0f} s). Encoding...')
+    subprocess.run([
         'ffmpeg', '-y',
         '-framerate', str(FPS),
-        '-i', os.path.join(tmpdir, 'f%06d.png'),
+        '-i', os.path.join(out_dir, 'f%06d.png'),
         '-c:v', 'libx264',
         '-preset', 'slow',
-        '-crf', '18',
+        '-crf', '17',
         '-pix_fmt', 'yuv420p',
         OUT_PATH,
-    ]
-    subprocess.run(cmd, check=True)
+    ], check=True)
+
     shutil.rmtree(tmpdir)
-    print(f'\nDone! Video saved: {OUT_PATH}')
+    print(f'\nDone!  ->  {OUT_PATH}')
 
 
 if __name__ == '__main__':

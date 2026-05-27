@@ -3,3 +3,6 @@ __pycache__/
 *.pyo
 node_modules/
 .DS_Store
+
+# Large raw screen recordings
+*.mov
